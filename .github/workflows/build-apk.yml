@@ -20,8 +20,8 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Configure Android SDK
-        uses: android-actions/setup-android@v3
+      # The GitHub-hosted Ubuntu Android SDK is already installed.
+      # setup-android@v3 tries to install the removed legacy 'tools' package.
       - name: Install Android API 35
         run: |
           yes | sdkmanager --licenses >/dev/null 2>&1 || true
