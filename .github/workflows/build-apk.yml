@@ -28,6 +28,8 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.10.2'
+          # Project's legacy custom bootstrap JAR isn't used by this workflow.
+          validate-wrappers: false
       - name: Compile APK
         run: gradle --no-daemon --stacktrace :app:assembleDebug
       - name: Publish APK
