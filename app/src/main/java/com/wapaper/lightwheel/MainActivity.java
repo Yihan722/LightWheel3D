@@ -128,13 +128,74 @@ public final class MainActivity extends Activity {
         });
     }
 
+    // SAF document identity, not display name: distinct files can have the same name.
+    // Reopening the same document must reuse its saved history entry.
+    private String documentIdentity(String rawUri) {
+        if (rawUri == null || rawUri.isEmpty()) return "";
+        try {
+            Uri uri = Uri.parse(rawUri);
+            if (DocumentsContract.isDocumentUri(this, uri)) {
+                return "document:" + uri.getAuthority() + ":" + DocumentsContract.getDocumentId(uri);
+            }
+            return "uri:" + uri.normalizeScheme().toString();
+        } catch (Exception ignored) {
+            return "uri:" + rawUri;
+        }
+    }
+
+    // Also migrate duplicate entries created by older versions, retaining the
+    // latest record and an earlier texture-folder selection if needed.
+    private JSONArray uniqueHistory(JSONArray raw) {
+        java.util.LinkedHashMap<String, JSONObject> unique = new java.util.LinkedHashMap<>();
+        for (int i = 0; i < raw.length(); i++) {
+            JSONObject entry = raw.optJSONObject(i);
+            if (entry == null) continue;
+            String key = documentIdentity(entry.optString("uri", ""));
+            if (key.isEmpty()) key = "id:" + entry.optString("id", String.valueOf(i));
+            JSONObject previous = unique.remove(key);
+            if (previous != null && entry.optString("folderUri", "").isEmpty()) {
+                String folder = previous.optString("folderUri", "");
+                if (!folder.isEmpty()) {
+                    try {
+                        entry.put("folderUri", folder);
+                        entry.put("folderPath", previous.optString("folderPath", ""));
+                    } catch (JSONException ignored) {}
+                }
+            }
+            unique.put(key, entry);
+        }
+        JSONArray result = new JSONArray();
+        for (JSONObject entry : unique.values()) result.put(entry);
+        return result;
+    }
+
     private JSONArray storedHistory() {
         String saved = getSharedPreferences(PREFERENCES, MODE_PRIVATE).getString(HISTORY, "[]");
-        try { return new JSONArray(saved); } catch (Exception ignored) { return new JSONArray(); }
+        try {
+            JSONArray raw = new JSONArray(saved);
+            JSONArray normalized = uniqueHistory(raw);
+            if (normalized.length() != raw.length()) persistHistory(normalized);
+            return normalized;
+        } catch (Exception ignored) { return new JSONArray(); }
     }
 
     private void persistHistory(JSONArray history) {
         getSharedPreferences(PREFERENCES, MODE_PRIVATE).edit().putString(HISTORY, history.toString()).apply();
+    }
+
+    private String findKnownIdForUri(String rawUri) {
+        String identity = documentIdentity(rawUri);
+        if (identity.isEmpty()) return null;
+        synchronized (historyLock) {
+            JSONArray history = storedHistory();
+            for (int i = 0; i < history.length(); i++) {
+                JSONObject entry = history.optJSONObject(i);
+                if (entry != null && identity.equals(documentIdentity(entry.optString("uri", "")))) {
+                    return entry.optString("id");
+                }
+            }
+        }
+        return null;
     }
 
     private JSONObject findEntry(String id) {
@@ -152,11 +213,24 @@ public final class MainActivity extends Activity {
         synchronized (historyLock) {
             JSONArray arr = storedHistory();
             JSONArray next = new JSONArray();
+            String id = updated.optString("id", "");
+            String identity = documentIdentity(updated.optString("uri", ""));
             for (int i = 0; i < arr.length(); i++) {
                 JSONObject entry = arr.optJSONObject(i);
-                if (entry != null && !updated.optString("id").equals(entry.optString("id"))) next.put(entry);
+                if (entry == null || id.equals(entry.optString("id", ""))) continue;
+                // Relinking to a file already present also must not create a second card.
+                if (!identity.isEmpty() && identity.equals(documentIdentity(entry.optString("uri", "")))) {
+                    if (updated.optString("folderUri", "").isEmpty() && !entry.optString("folderUri", "").isEmpty()) {
+                        try {
+                            updated.put("folderUri", entry.optString("folderUri"));
+                            updated.put("folderPath", entry.optString("folderPath", ""));
+                        } catch (JSONException ignored) {}
+                    }
+                    continue;
+                }
+                next.put(entry);
             }
-            next.put(updated);
+            next.put(updated); // Move the reused entry to the top of Recent Models.
             persistHistory(next);
         }
     }
@@ -244,7 +318,8 @@ public final class MainActivity extends Activity {
                 Toast.makeText(this, "GLB / FBX / OBJ 파일만 선택하세요", Toast.LENGTH_LONG).show();
                 return;
             }
-            String id = relinkingId != null ? relinkingId : UUID.randomUUID().toString();
+            String id = relinkingId != null ? relinkingId : findKnownIdForUri(uri.toString());
+            if (id == null || id.isEmpty()) id = UUID.randomUUID().toString();
             JSONObject entry = findEntry(id);
             if (entry == null) entry = new JSONObject();
             try {
