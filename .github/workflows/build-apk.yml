@@ -20,12 +20,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      # The GitHub-hosted Ubuntu Android SDK is already installed.
-      # setup-android@v3 tries to install the removed legacy 'tools' package.
-      - name: Install Android API 35
-        run: |
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager --install 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Configure Android SDK and API 35
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
       - name: Use Gradle 8.10.2 (official distribution)
         uses: gradle/actions/setup-gradle@v4
         with:
