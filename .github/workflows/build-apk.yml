@@ -30,6 +30,13 @@ jobs:
           gradle-version: '8.10.2'
           # Project's legacy custom bootstrap JAR isn't used by this workflow.
           validate-wrappers: false
+      # Keep the same development signing key across later CI builds so APK
+      # updates remain possible. This does not recover the key of older builds.
+      - name: Restore debug signing identity
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: lightwheel3d-debug-keystore-v1
       - name: Compile APK
         run: gradle --no-daemon --stacktrace :app:assembleDebug
       - name: Publish APK
