@@ -1,0 +1,68 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.wapaper.lightwheel'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.wapaper.lightwheel'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '1.0'
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+// Bundle a fixed, matching Three.js version with the APK. No runtime CDN needed.
+// For reproducible builds, the downloaded files are retained under assets/vendor.
+// The first build requires an internet connection, subsequent builds do not.
+def v = '0.160.1'
+def filesToGet = [
+    'LICENSE-THREE.txt'                 : "https://cdn.jsdelivr.net/npm/three@${v}/LICENSE",
+    'three.module.js'                     : "https://cdn.jsdelivr.net/npm/three@${v}/build/three.module.js",
+    'controls/OrbitControls.js'         : "https://cdn.jsdelivr.net/npm/three@${v}/examples/jsm/controls/OrbitControls.js",
+    'loaders/GLTFLoader.js'              : "https://cdn.jsdelivr.net/npm/three@${v}/examples/jsm/loaders/GLTFLoader.js",
+    'loaders/FBXLoader.js'               : "https://cdn.jsdelivr.net/npm/three@${v}/examples/jsm/loaders/FBXLoader.js",
+    'loaders/OBJLoader.js'               : "https://cdn.jsdelivr.net/npm/three@${v}/examples/jsm/loaders/OBJLoader.js",
+    'loaders/TGALoader.js'               : "https://cdn.jsdelivr.net/npm/three@${v}/examples/jsm/loaders/TGALoader.js",
+    'loaders/MTLLoader.js'               : "https://cdn.jsdelivr.net/npm/three@${v}/examples/jsm/loaders/MTLLoader.js",
+    'libs/fflate.module.js'              : "https://cdn.jsdelivr.net/npm/three@${v}/examples/jsm/libs/fflate.module.js",
+    'curves/NURBSCurve.js'               : "https://cdn.jsdelivr.net/npm/three@${v}/examples/jsm/curves/NURBSCurve.js",
+    'curves/NURBSUtils.js'               : "https://cdn.jsdelivr.net/npm/three@${v}/examples/jsm/curves/NURBSUtils.js",
+    'utils/BufferGeometryUtils.js'       : "https://cdn.jsdelivr.net/npm/three@${v}/examples/jsm/utils/BufferGeometryUtils.js"
+]
+
+tasks.register('bundleThreeJs') {
+    doLast {
+        filesToGet.each { path, url ->
+            def dest = file("src/main/assets/vendor/${path}")
+            if (!dest.exists() || dest.length() < 100) {
+                dest.parentFile.mkdirs()
+                def temp = new File(dest.parentFile, dest.name + '.tmp')
+                try {
+                    def conn = new URL(url).openConnection()
+                    conn.setConnectTimeout(30000)
+                    conn.setReadTimeout(90000)
+                    conn.getInputStream().withCloseable { input ->
+                        temp.withOutputStream { out -> out << input }
+                    }
+                    if (temp.length() < 100) throw new GradleException("Truncated asset: ${url}")
+                    java.nio.file.Files.move(temp.toPath(), dest.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                } finally { temp.delete() }
+            }
+        }
+    }
+}
+tasks.named('preBuild').configure { dependsOn(tasks.named('bundleThreeJs')) }

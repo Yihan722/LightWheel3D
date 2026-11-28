@@ -1,0 +1,475 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
+import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
+import { MTLLoader } from 'three/addons/loaders/MTLLoader.js';
+import { TGALoader } from 'three/addons/loaders/TGALoader.js';
+
+const $ = id => document.getElementById(id);
+const HOST = 'https://appassets.androidplatform.net';
+const angle = n => THREE.MathUtils.degToRad(n);
+const clamp = (n, a, b) => Math.min(b, Math.max(a, n));
+
+let currentId = null;
+let currentModel = null;
+let mixer = null;
+let models = [];
+let radius = 1;
+let bounds = new THREE.Box3();
+let wheelAzimuth = 45;
+let lightElevation = 35;
+const alertedMissingIds = new Set();
+let timer;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#0e131c');
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.01, 4000);
+camera.position.set(3, 1.4, 4);
+const renderer = new THREE.WebGLRenderer({antialias:true, alpha:false, preserveDrawingBuffer:true, powerPreference:'high-performance'});
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.3;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+$('canvasArea').appendChild(renderer.domElement);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.075;
+controls.minDistance = 0.015;
+controls.maxDistance = 100000;
+controls.screenSpacePanning = true;
+controls.enablePan = true;
+controls.target.set(0,0,0);
+controls.update();
+
+const hemisphere = new THREE.HemisphereLight(0xeaf7ff, 0x35404c, 0.7);
+scene.add(hemisphere);
+const keyLight = new THREE.DirectionalLight('#ffffff', 2.0);
+keyLight.castShadow = true;
+keyLight.shadow.mapSize.set(2048, 2048);
+keyLight.shadow.bias = -0.00035;
+keyLight.shadow.normalBias = 0.015;
+keyLight.shadow.camera.near = 0.1;
+keyLight.shadow.camera.far = 300;
+scene.add(keyLight, keyLight.target);
+const grid = new THREE.GridHelper(10, 20, '#48677b', '#304458');
+grid.visible = false;
+scene.add(grid);
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(10,10),new THREE.ShadowMaterial({opacity:0.26, transparent:true}));
+ground.rotation.x = -Math.PI/2;
+ground.receiveShadow = true;
+scene.add(ground);
+
+function toast(msg, ms=2600){
+  $('notice').textContent = msg;
+  $('notice').classList.add('show');
+  clearTimeout(timer);
+  timer = setTimeout(()=>$('notice').classList.remove('show'),ms);
+}
+
+function updateLight(){
+  const theta = angle(wheelAzimuth), phi = angle(lightElevation);
+  const r = Math.max(radius * 5, 5);
+  const p = controls.target;
+  keyLight.position.set(p.x + r*Math.sin(theta)*Math.cos(phi),p.y + r*Math.sin(phi),p.z + r*Math.cos(theta)*Math.cos(phi));
+  keyLight.target.position.copy(p);
+  keyLight.target.updateMatrixWorld();
+  keyLight.shadow.camera.near = Math.max(0.05,radius*0.02);
+  keyLight.shadow.camera.far = Math.max(20,radius*15);
+  const range = Math.max(radius*2.1,0.5);
+  const sc = keyLight.shadow.camera;
+  sc.left = -range; sc.right = range; sc.top = range; sc.bottom = -range;
+  sc.updateProjectionMatrix();
+  keyLight.shadow.needsUpdate = true;
+  const cx=66,cy=66,pr=54;
+  const markerX=cx + pr*Math.sin(theta), markerY=cy-pr*Math.cos(theta);
+  $('tick').style.left=`${markerX}px`;
+  $('tick').style.top=`${markerY}px`;
+  $('azValue').textContent=`방위 ${String(Math.round(wheelAzimuth)).padStart(3,'0')}°`;
+  $('angleValue').textContent=`${lightElevation>=0?'+':''}${lightElevation}°`;
+  $('lightElev').value=lightElevation;
+}
+function setAzimuthFromPointer(e){
+  const rect=$('lightWheel').getBoundingClientRect();
+  const x=e.clientX-rect.left-rect.width/2, y=e.clientY-rect.top-rect.height/2;
+  wheelAzimuth=(Math.round(THREE.MathUtils.radToDeg(Math.atan2(x,-y)))+360)%360;
+  updateLight();
+}
+let wheelDragging=false;
+$('wheelRing').addEventListener('pointerdown',e=>{
+  wheelDragging=true; $('wheelRing').setPointerCapture(e.pointerId);
+  setAzimuthFromPointer(e); e.preventDefault();
+});
+$('wheelRing').addEventListener('pointermove',e=>{if(wheelDragging){setAzimuthFromPointer(e);e.preventDefault();}});
+$('wheelRing').addEventListener('pointerup',()=>wheelDragging=false);
+$('wheelRing').addEventListener('pointercancel',()=>wheelDragging=false);
+$('lightElev').addEventListener('input',e=>{lightElevation=Number(e.target.value);updateLight();});
+
+function refreshPov(){
+  const v=camera.position.clone().sub(controls.target);
+  if(v.lengthSq()<1e-12)return;
+  const d=Math.round(THREE.MathUtils.radToDeg(Math.asin(clamp(v.y/v.length(),-1,1))));
+  $('pov').value=d;
+  $('povVal').textContent=`${d>=0?'+':''}${d}°`;
+}
+controls.addEventListener('change',()=>{refreshPov(); updateLight();});
+$('fov').addEventListener('input',e=>{
+  camera.fov=Number(e.target.value);
+  camera.updateProjectionMatrix();
+  $('fovVal').textContent=`${camera.fov}°`;
+});
+$('pov').addEventListener('input',e=>{
+  const elev=angle(Number(e.target.value));
+  const diff=camera.position.clone().sub(controls.target);
+  const dist=Math.max(0.01,diff.length());
+  const az=Math.atan2(diff.x,diff.z);
+  camera.position.set(controls.target.x+dist*Math.cos(elev)*Math.sin(az),controls.target.y+dist*Math.sin(elev),controls.target.z+dist*Math.cos(elev)*Math.cos(az));
+  camera.lookAt(controls.target);
+  controls.update();
+});
+
+function dolly(factor){
+  const offset=camera.position.clone().sub(controls.target).multiplyScalar(factor);
+  camera.position.copy(controls.target).add(offset);
+  controls.update();
+}
+$('zoomIn').onclick=()=>dolly(0.8);
+$('zoomOut').onclick=()=>dolly(1.25);
+$('fit').onclick=()=>fitCamera();
+
+function pan(dx,dy){
+  const right = new THREE.Vector3(1,0,0).applyQuaternion(camera.quaternion);
+  const up = new THREE.Vector3(0,1,0).applyQuaternion(camera.quaternion);
+  const offset=right.multiplyScalar(dx).add(up.multiplyScalar(dy)).multiplyScalar(camera.position.distanceTo(controls.target)*0.08);
+  camera.position.add(offset);
+  controls.target.add(offset);
+  controls.update();
+}
+$('panLeft').onclick=()=>pan(-1,0);
+$('panRight').onclick=()=>pan(1,0);
+$('panUp').onclick=()=>pan(0,1);
+$('panDown').onclick=()=>pan(0,-1);
+
+$('keyIntensity').addEventListener('input',e=>{
+  keyLight.intensity=Number(e.target.value); $('keyIntensityVal').textContent=keyLight.intensity.toFixed(1);
+});
+$('ambient').addEventListener('input',e=>{
+  hemisphere.intensity=Number(e.target.value); $('ambientVal').textContent=hemisphere.intensity.toFixed(1);
+});
+$('lightColor').addEventListener('input',e=>keyLight.color.set(e.target.value));
+$('shadows').onchange=e=>{keyLight.castShadow=e.target.checked;ground.visible=e.target.checked;renderer.shadowMap.enabled=e.target.checked;};
+$('grid').onchange=e=>grid.visible=e.target.checked;
+$('forceLit').onchange=()=>{ if(currentId){toast('조명 적용 설정 변경: 모델을 다시 불러옵니다');openEntry(currentId);} };
+
+function fitCamera(){
+  if(!currentModel) {controls.target.set(0,0,0);camera.position.set(3,1.4,4);controls.update();return;}
+  const box=new THREE.Box3().setFromObject(currentModel);
+  const center=box.getCenter(new THREE.Vector3());
+  const size=box.getSize(new THREE.Vector3());
+  radius=Math.max(size.length()*0.5,0.005);
+  const fov=angle(camera.fov);
+  const dist=radius / Math.sin(Math.max(0.1,fov/2)) * 1.28;
+  const az=angle(30), elev=angle(18);
+  controls.target.copy(center);
+  camera.position.set(center.x+dist*Math.cos(elev)*Math.sin(az),center.y+dist*Math.sin(elev),center.z+dist*Math.cos(elev)*Math.cos(az));
+  camera.near=Math.max(radius/2000,0.00001);
+  camera.far=Math.max(radius*1000,5);
+  camera.updateProjectionMatrix();
+  controls.minDistance=Math.max(radius*0.008,0.00001);
+  controls.maxDistance=Math.max(radius*200,10);
+  controls.update();
+  grid.scale.setScalar(Math.max(0.1,radius*0.5));
+  grid.position.set(center.x,box.min.y-radius*0.002,center.z);
+  ground.scale.setScalar(Math.max(0.1,radius*0.6));
+  ground.position.set(center.x,box.min.y-radius*0.0025,center.z);
+  ground.visible=$('shadows').checked;
+  updateLight();
+}
+
+function clearModel(){
+  if(!currentModel) return;
+  scene.remove(currentModel);
+  const geometries=new Set(), materials=new Set(), textures=new Set();
+  currentModel.traverse(o=>{
+    if(o.geometry) geometries.add(o.geometry);
+    for(const m of (Array.isArray(o.material)?o.material:[o.material])){
+      if(!m) continue;
+      materials.add(m);
+      for(const val of Object.values(m)) if(val?.isTexture) textures.add(val);
+    }
+  });
+  for(const g of geometries)g.dispose();
+  for(const m of materials)m.dispose();
+  for(const t of textures)t.dispose();
+  currentModel=null;
+  mixer=null;
+}
+
+function forceLighting(root){
+  root.traverse(o=>{
+    if(o.isLight){o.visible=false;return;}
+    if(!o.isMesh) return;
+    o.castShadow=true;
+    o.receiveShadow=true;
+    if(o.geometry?.getAttribute('position') && !o.geometry.getAttribute('normal')) o.geometry.computeVertexNormals();
+    if(!$('forceLit').checked) return;
+    const convert=m=>{
+      if(!m?.isMeshBasicMaterial) return m;
+      const lit=new THREE.MeshStandardMaterial({name:m.name,color:m.color?.clone()||0xffffff,
+        map:m.map,alphaMap:m.alphaMap,side:m.side,opacity:m.opacity,transparent:m.transparent,
+        alphaTest:m.alphaTest,depthWrite:m.depthWrite,wireframe:m.wireframe,
+        metalness:0,roughness:0.83});
+      // Preserve imported tint/UV/alpha; only change the material lighting model.
+      return lit;
+    };
+    if(Array.isArray(o.material))o.material=o.material.map(convert);
+    else o.material=convert(o.material);
+  });
+}
+
+function fileUrl(id){return `${HOST}/file/${encodeURIComponent(id)}`;}
+function siblingRoot(id){return `${HOST}/sibling/${encodeURIComponent(id)}/`;}
+function safeRelativePath(text){
+  // Do not encode slashes as part of one segment: Android's request handler traverses the SAF tree.
+  return String(text).replaceAll('\\','/').split('/').filter(Boolean).map(encodeURIComponent).join('/');
+}
+function assetManager(id){
+  const base=siblingRoot(id);
+  const manager=new THREE.LoadingManager();
+  manager.addHandler(/\.tga($|\?)/i, new TGALoader(manager));
+  manager.onError=url=>console.warn('Failed texture/external asset:',url);
+  manager.setURLModifier(url=>{
+    if(typeof window.__previewAsset==='function')return window.__previewAsset(id,url);
+    if(/^(blob:|data:)/i.test(url))return url;
+    if(url.startsWith(base))return url;
+    // FBX may contain absolute Windows paths; the Android side searches the selected folder by basename.
+    const normalized=url.replace(/\\/g,'/');
+    if(normalized.startsWith(HOST+'/sibling/')) return normalized;
+    if(/^https?:\/\//i.test(normalized))return base+safeRelativePath(normalized.split('/').pop());
+    if(/^[a-z]:\//i.test(normalized))return base+safeRelativePath(normalized.split('/').pop());
+    return base+safeRelativePath(normalized);
+  });
+  return manager;
+}
+
+async function parseModel(entry,buffer){
+  const ext=entry.name.split('.').pop().toLowerCase();
+  const manager=assetManager(entry.id);
+  const root=siblingRoot(entry.id);
+  if(ext==='glb'){
+    const loader=new GLTFLoader(manager);
+    return await new Promise((resolve,reject)=>loader.parse(buffer,root, gltf=>resolve({obj:gltf.scene,animations:gltf.animations||[]}),reject));
+  }
+  if(ext==='fbx'){
+    const loader=new FBXLoader(manager);
+    const obj=loader.parse(buffer,root);
+    return {obj,animations:obj.animations||[]};
+  }
+  if(ext==='obj'){
+    const text=new TextDecoder('utf-8').decode(buffer);
+    const loader=new OBJLoader(manager);
+    const refs=[...text.matchAll(/^\s*mtllib\s+(.+)$/gmi)].map(x=>x[1].trim());
+    if(refs.length){
+      try {
+        const mtlTexts=await Promise.all(refs.map(async name=>{
+          const response=await fetch(root+safeRelativePath(name));
+          if(!response.ok) throw new Error(`MTL 파일 누락: ${name}`);
+          return response.text();
+        }));
+        const mtlLoader=new MTLLoader(manager);
+        mtlLoader.setResourcePath(root);
+        const materials=mtlLoader.parse(mtlTexts.join('\n'),root);
+        materials.preload();
+        loader.setMaterials(materials);
+      } catch(e) {
+        console.warn('MTL could not be read:',e);
+        toast('OBJ의 외부 재질(MTL)을 읽지 못했습니다. 정보 탭에서 자료 폴더를 연결하세요.',5000);
+      }
+    }
+    return {obj:loader.parse(text),animations:[]};
+  }
+  throw new Error('지원하지 않는 형식: '+ext);
+}
+
+function updateInfo(entry,object,animations){
+  let meshCount=0,triangles=0,materialCount=0;
+  object.traverse(o=>{
+    if(!o.isMesh)return;
+    meshCount++;
+    materialCount+=Array.isArray(o.material)?o.material.length:1;
+    const g=o.geometry;
+    if(g?.index)triangles+=Math.floor(g.index.count/3);
+    else if(g?.getAttribute('position'))triangles+=Math.floor(g.getAttribute('position').count/3);
+  });
+  const size=bounds.setFromObject(object).getSize(new THREE.Vector3());
+  $('detail').innerHTML=`<b style="color:#d3f6fa">${escapeHtml(entry.name)}</b><br>`+
+    `메시 ${meshCount.toLocaleString()}개 · 삼각형 ${triangles.toLocaleString()}개<br>`+
+    `재질 ${materialCount.toLocaleString()}개 · 애니메이션 ${animations.length}개<br>`+
+    `크기 ${size.x.toFixed(2)} × ${size.y.toFixed(2)} × ${size.z.toFixed(2)}<br>`+
+    `경로: ${escapeHtml(entry.path||entry.uri)}<br>`+
+    `외부 자료: ${escapeHtml(entry.folderPath||'폴더 미연결 (GLB 내장 텍스처에는 불필요)')}`;
+}
+function escapeHtml(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+
+async function openEntry(id){
+  currentId=id;
+  await refreshLibrary(false);
+  const entry=models.find(m=>m.id===id);
+  if(!entry)return;
+  if(!entry.exists){
+    alert(`저장된 파일 경로를 찾을 수 없습니다.\n\n${entry.name}\n${entry.path||entry.uri}\n\n목록의 '재연결'로 새 경로를 지정하세요.`);
+    showTab('recent');return;
+  }
+  $('modelTag').textContent=entry.name;
+  toast(`${entry.name} 불러오는 중...`,4500);
+  try{
+    const result=await fetch(fileUrl(id),{cache:'no-store'});
+    if(!result.ok)throw new Error('저장된 파일을 읽을 수 없습니다 (HTTP '+result.status+')');
+    const arrayBuffer=await result.arrayBuffer();
+    const parsed=await parseModel(entry,arrayBuffer);
+    if(!parsed.obj || new THREE.Box3().setFromObject(parsed.obj).isEmpty()) throw new Error('표시할 메시가 없는 모델입니다');
+    clearModel();
+    currentModel=parsed.obj;
+    forceLighting(currentModel);
+    scene.add(currentModel);
+    if(parsed.animations?.length){
+      mixer=new THREE.AnimationMixer(currentModel);
+      mixer.clipAction(parsed.animations[0]).play();
+    }
+    fitCamera();
+    updateInfo(entry,currentModel,parsed.animations||[]);
+    toast(`${entry.name} 로드 완료`);
+  } catch(e){
+    console.error(e);
+    toast(`불러오기 실패: ${e.message}`,6500);
+    alert(`모델 로딩 실패: ${entry.name}\n\n${e.message}\n\nFBX의 일부 비표준 버전이나 GLB의 Draco/meshopt 압축은 지원되지 않을 수 있습니다.`);
+  }
+}
+
+function showTab(name){
+  document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active',t.dataset.tab===name));
+  document.querySelectorAll('.tabView').forEach(v=>v.classList.toggle('active',v.id===name));
+}
+document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>showTab(t.dataset.tab));
+$('collapse').onclick=()=>{
+  const c=$('panel').classList.toggle('collapsed');
+  $('collapse').textContent=c?'＋':'−';
+};
+let startResize=null;
+$('resizeGrip').addEventListener('pointerdown',e=>{
+  e.preventDefault();e.stopPropagation();
+  const p=$('panel');
+  startResize={x:e.clientX,y:e.clientY,w:p.getBoundingClientRect().width,h:p.getBoundingClientRect().height};
+  $('resizeGrip').setPointerCapture(e.pointerId);
+});
+$('resizeGrip').addEventListener('pointermove',e=>{
+  if(!startResize)return;
+  const w=clamp(startResize.w+e.clientX-startResize.x,212,innerWidth-24);
+  const h=clamp(startResize.h+startResize.y-e.clientY,115,innerHeight-165);
+  $('panel').style.width=w+'px';
+  $('panel').style.height=h+'px';
+});
+for(const ev of ['pointerup','pointercancel'])$('resizeGrip').addEventListener(ev,()=>startResize=null);
+
+async function refreshLibrary(showMissingAlert=true){
+  try { models=JSON.parse(Native.library()); }
+  catch(e){toast('파일 목록을 불러올 수 없습니다: '+e.message,4500);models=[];}
+  const container=$('recentList');container.replaceChildren();
+  const missing=models.filter(m=>!m.exists);
+  if(!models.length){
+    const empty=document.createElement('div');empty.style.color='#8fa4b4';empty.textContent='아직 기록된 모델이 없습니다.';container.append(empty);
+  }
+  for(const entry of models){
+    const card=document.createElement('div');card.className='history'+(entry.exists?'':' missing');
+    const title=document.createElement('div');title.className='hname';title.textContent=(entry.exists?'▣ ':'⚠ ')+entry.name;
+    const sub=document.createElement('div');sub.className='hsub';sub.textContent=entry.path||entry.uri;
+    const state=document.createElement('div');state.className=entry.exists?'hsub':'lost';
+    state.textContent=entry.exists?`${entry.size>=0?(entry.size/1048576).toFixed(2)+' MB':'파일'} · ${entry.folderPath?'자료 폴더 연결됨':'자료 폴더 미연결'}`:'경로 소실 · 다시 연결 필요';
+    const actions=document.createElement('div');actions.className='btnrow';
+    function makeButton(label,handler,extra=''){
+      const b=document.createElement('button');b.className='btn '+extra;b.textContent=label;b.onclick=handler;actions.appendChild(b);
+    }
+    if(entry.exists)makeButton('바로 열기',()=>openEntry(entry.id),'primary');
+    makeButton(entry.exists?'경로 변경':'재연결',()=>Native.relink(entry.id));
+    makeButton('폴더',()=>Native.pickFolder(entry.id));
+    makeButton('삭제',()=>{
+      if(confirm(`목록에서 '${entry.name}'을(를) 지울까요? 원본 파일은 삭제하지 않습니다.`))Native.forget(entry.id);
+    },'danger');
+    card.append(title,sub,state,actions);container.appendChild(card);
+  }
+  const newlyMissing=missing.filter(m=>!alertedMissingIds.has(m.id));
+  if(showMissingAlert && newlyMissing.length){
+    for(const m of newlyMissing)alertedMissingIds.add(m.id);
+    alert(`저장된 모델 ${newlyMissing.length}개 경로가 소실되었습니다.\n\n${newlyMissing.map(m=>'• '+m.name).join('\n')}\n\n목록 탭에서 '재연결'을 누르면 같은 항목으로 다시 지정할 수 있습니다.`);
+    showTab('recent');
+  }
+  for(const m of models)if(m.exists)alertedMissingIds.delete(m.id);
+  return models;
+}
+window.refreshLibrary=refreshLibrary;
+window.nativeModelChosen=async id=>{await refreshLibrary(false);await openEntry(id);};
+window.nativeFolderChosen=async id=>{await refreshLibrary(false);if(currentId===id){toast('자료 폴더 연결 완료. 재질을 갱신합니다.');await openEntry(id);}};
+$('chooseFile').onclick=() => Native.pickModel();
+$('chooseFile2').onclick=() => Native.pickModel();
+$('refresh').onclick=async()=>{await refreshLibrary(true);toast('파일 경로 검사 완료');};
+$('folder').onclick=()=>{
+  if(!currentId){toast('먼저 모델을 불러오세요');return;}
+  Native.pickFolder(currentId);
+};
+$('snapshot').onclick=()=>{
+  try {
+    renderer.render(scene,camera);
+    const png=renderer.domElement.toDataURL('image/png');
+    if(typeof Native.saveImage==='function')Native.saveImage(png);
+    else {
+      const a=document.createElement('a');a.download='lightwheel-3d.png';a.href=png;a.click();
+    }
+  } catch(e){toast('화면 저장 실패: '+e.message,5000);}
+};
+
+function createDemo(){
+  const surface=document.createElement('canvas');surface.width=128;surface.height=128;
+  const ctx=surface.getContext('2d');
+  ctx.fillStyle='#c4d7df';ctx.fillRect(0,0,128,128);
+  ctx.fillStyle='#487f95';
+  for(let y=0;y<4;y++)for(let x=0;x<4;x++)if((x+y)%2===0)ctx.fillRect(x*32,y*32,32,32);
+  const tex=new THREE.CanvasTexture(surface);tex.colorSpace=THREE.SRGBColorSpace;
+  const group=new THREE.Group();
+  const cube=new THREE.Mesh(new THREE.BoxGeometry(1,1,1),new THREE.MeshStandardMaterial({map:tex,roughness:0.85}));
+  cube.position.x=-0.62;cube.castShadow=true;cube.receiveShadow=true;
+  const sphere=new THREE.Mesh(new THREE.SphereGeometry(0.52,40,24),new THREE.MeshStandardMaterial({color:'#c4cbd3',metalness:0.38,roughness:0.35}));
+  sphere.position.set(0.65,0,0);sphere.castShadow=true;sphere.receiveShadow=true;
+  group.add(cube,sphere);
+  currentModel=group;
+  scene.add(group);
+  fitCamera();
+  $('modelTag').textContent='조명 테스트 장면 · GLB/FBX/OBJ 파일을 여세요';
+  $('detail').textContent='테스트 장면: 텍스처 큐브 + 금속 구. 두 재질에 동일한 조명 방향이 적용됩니다. 파일을 열면 테스트 장면은 사라집니다.';
+}
+createDemo();
+
+const clock=new THREE.Clock();
+function draw(){
+  requestAnimationFrame(draw);
+  const dt=Math.min(0.05,clock.getDelta());
+  if(mixer)mixer.update(dt);
+  controls.update();
+  renderer.render(scene,camera);
+}
+function onResize(){
+  const w=innerWidth,h=innerHeight;
+  camera.aspect=w/Math.max(1,h);camera.updateProjectionMatrix();
+  renderer.setSize(w,h);
+}
+window.addEventListener('resize',onResize);
+updateLight();
+ground.visible=true;
+refreshPov();
+draw();
+Native.ready();
+await refreshLibrary(true);
+toast('GLB · FBX · OBJ | 우측 원형 휠로 조명 방향 조절',3200);
