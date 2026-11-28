@@ -7,6 +7,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: lightwheel3d-android-apk
+  cancel-in-progress: true
+
 jobs:
   build:
     name: Android debug APK
@@ -36,7 +40,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.android/debug.keystore
-          key: lightwheel3d-debug-keystore-v1
+          key: lightwheel3d-debug-keystore-v2
       - name: Compile APK
         run: gradle --no-daemon --stacktrace :app:assembleDebug
       - name: Publish APK
