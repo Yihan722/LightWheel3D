@@ -21,6 +21,7 @@ let wheelAzimuth = 45;
 let lightElevation = 35;
 const alertedMissingIds = new Set();
 let timer;
+let thumbnailTimer = null;
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color('#0e131c');
@@ -342,12 +343,44 @@ async function openEntry(id){
     }
     fitCamera();
     updateInfo(entry,currentModel,parsed.animations||[]);
+    cacheModelThumbnail(id, currentModel);
     toast(`${entry.name} 로드 완료`);
   } catch(e){
     console.error(e);
     toast(`불러오기 실패: ${e.message}`,6500);
     alert(`모델 로딩 실패: ${entry.name}\n\n${e.message}\n\nFBX의 일부 비표준 버전이나 GLB의 Draco/meshopt 압축은 지원되지 않을 수 있습니다.`);
   }
+}
+
+// Create compact local previews of the 3D canvas, excluding all UI overlays.
+function cacheModelThumbnail(id, expectedModel) {
+  if (thumbnailTimer) clearTimeout(thumbnailTimer);
+  if (!Native || typeof Native.saveThumbnail !== 'function') return;
+  // Give asynchronously loaded OBJ/FBX material textures time to settle.
+  thumbnailTimer = setTimeout(() => {
+    thumbnailTimer = null;
+    if (currentId !== id || currentModel !== expectedModel) return;
+    try {
+      renderer.render(scene, camera);
+      const source = renderer.domElement;
+      if (!source.width || !source.height) return;
+      const preview = document.createElement('canvas');
+      preview.width = 240;
+      preview.height = 160;
+      const ctx = preview.getContext('2d', {alpha:false});
+      if (!ctx) return;
+      ctx.fillStyle = '#0e131c';
+      ctx.fillRect(0, 0, preview.width, preview.height);
+      const scale = Math.min(preview.width / source.width, preview.height / source.height);
+      const w = source.width * scale, h = source.height * scale;
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(source, (preview.width - w) / 2, (preview.height - h) / 2, w, h);
+      Native.saveThumbnail(id, preview.toDataURL('image/jpeg', 0.8));
+    } catch (e) {
+      console.warn('Preview image could not be saved:', e);
+    }
+  }, 850);
 }
 
 function showTab(name){
@@ -385,6 +418,22 @@ async function refreshLibrary(showMissingAlert=true){
   }
   for(const entry of models){
     const card=document.createElement('div');card.className='history'+(entry.exists?'':' missing');
+    const body=document.createElement('div');body.className='historyBody';
+    const preview=document.createElement('button');preview.type='button';preview.className='thumbButton';
+    preview.title=entry.exists?'미리보기 선택: 모델 열기':'경로 소실: 다시 연결';
+    preview.onclick=()=>entry.exists?openEntry(entry.id):Native.relink(entry.id);
+    const placeholder=document.createElement('span');placeholder.className='thumbPlaceholder';
+    placeholder.textContent=entry.hasThumbnail?'이미지 로드 중':'3D';
+    preview.append(placeholder);
+    if(entry.hasThumbnail){
+      const img=document.createElement('img');img.className='thumbImage';
+      img.alt=entry.name+' 미리보기';
+      img.loading='lazy';
+      img.src=`${HOST}/thumb/${encodeURIComponent(entry.id)}?v=${entry.thumbnailVersion||0}`;
+      img.onerror=()=>{img.remove();placeholder.textContent='3D';};
+      preview.append(img);
+    }
+    const content=document.createElement('div');content.className='historyContent';
     const title=document.createElement('div');title.className='hname';title.textContent=(entry.exists?'▣ ':'⚠ ')+entry.name;
     const sub=document.createElement('div');sub.className='hsub';sub.textContent=entry.path||entry.uri;
     const state=document.createElement('div');state.className=entry.exists?'hsub':'lost';
@@ -399,7 +448,8 @@ async function refreshLibrary(showMissingAlert=true){
     makeButton('삭제',()=>{
       if(confirm(`목록에서 '${entry.name}'을(를) 지울까요? 원본 파일은 삭제하지 않습니다.`))Native.forget(entry.id);
     },'danger');
-    card.append(title,sub,state,actions);container.appendChild(card);
+    content.append(title,sub,state,actions);
+    body.append(preview,content);card.append(body);container.appendChild(card);
   }
   const newlyMissing=missing.filter(m=>!alertedMissingIds.has(m.id));
   if(showMissingAlert && newlyMissing.length){
@@ -411,6 +461,10 @@ async function refreshLibrary(showMissingAlert=true){
   return models;
 }
 window.refreshLibrary=refreshLibrary;
+window.nativeThumbnailSaved=async id=>{
+  // The Android bridge completed its atomic write; show the saved preview.
+  if(models.some(m=>m.id===id)) await refreshLibrary(false);
+};
 window.nativeModelChosen=async id=>{await refreshLibrary(false);await openEntry(id);};
 window.nativeFolderChosen=async id=>{await refreshLibrary(false);if(currentId===id){toast('자료 폴더 연결 완료. 재질을 갱신합니다.');await openEntry(id);}};
 $('chooseFile').onclick=() => Native.pickModel();
