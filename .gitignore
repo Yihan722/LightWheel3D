@@ -1,0 +1,11 @@
+# Generated builds and machine-specific SDK paths
+.gradle/
+**/build/
+local.properties
+.idea/
+*.iml
+
+# Development signing keys: cached privately by GitHub Actions.
+.ci-signing/
+*.jks
+*.keystore
