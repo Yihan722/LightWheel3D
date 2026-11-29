@@ -39,8 +39,15 @@ jobs:
       - name: Restore debug signing identity
         uses: actions/cache@v4
         with:
-          path: ~/.android/debug.keystore
-          key: lightwheel3d-debug-keystore-v2
+          path: .ci-signing/debug.keystore
+          key: lightwheel3d-debug-keystore-v3
+      - name: Initialize persistent debug signing identity
+        run: |
+          mkdir -p .ci-signing
+          if [ ! -s .ci-signing/debug.keystore ]; then
+            keytool -genkeypair -noprompt -keystore .ci-signing/debug.keystore -alias androiddebugkey -storepass android -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=LightWheel3D Debug, O=WAPAPER'
+          fi
+          test -s .ci-signing/debug.keystore
       - name: Compile APK
         run: gradle --no-daemon --stacktrace :app:assembleDebug
       - name: Publish APK
