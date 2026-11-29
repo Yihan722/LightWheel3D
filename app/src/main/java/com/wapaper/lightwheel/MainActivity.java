@@ -35,6 +35,7 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.FileInputStream;
 import java.io.OutputStream;
 import java.io.InputStream;
 import java.net.URLConnection;
@@ -46,6 +47,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 
 public final class MainActivity extends Activity {
     private static final String HOST = "appassets.androidplatform.net";
@@ -244,6 +247,40 @@ public final class MainActivity extends Activity {
                 if (entry != null && !id.equals(entry.optString("id"))) next.put(entry);
             }
             persistHistory(next);
+            File thumbnail = thumbnailFile(id);
+            if (thumbnail != null && thumbnail.exists()) thumbnail.delete();
+        }
+    }
+
+    // Previews are cached as small private JPEG files, not in SharedPreferences.
+    private File thumbnailFile(String id) {
+        if (id == null || !id.matches("[A-Za-z0-9_-]{1,80}")) return null;
+        return new File(new File(getFilesDir(), "model_thumbnails"), id + ".jpg");
+    }
+
+    private void writeThumbnail(String id, String jpegDataUrl) {
+        if (id == null || jpegDataUrl == null || findEntry(id) == null) return;
+        final String prefix = "data:image/jpeg;base64,";
+        if (!jpegDataUrl.startsWith(prefix) || jpegDataUrl.length() > 350000) return;
+        File destination = thumbnailFile(id);
+        if (destination == null) return;
+        File temp = new File(destination.getParentFile(), id + ".tmp");
+        try {
+            byte[] jpeg = Base64.decode(jpegDataUrl.substring(prefix.length()), Base64.DEFAULT);
+            if (jpeg.length < 100 || jpeg.length > 250000
+                || (jpeg[0] & 0xff) != 0xff || (jpeg[1] & 0xff) != 0xd8) return;
+            if (!destination.getParentFile().exists() && !destination.getParentFile().mkdirs()) {
+                throw new IOException("Cannot create thumbnail cache");
+            }
+            try (FileOutputStream out = new FileOutputStream(temp)) {
+                out.write(jpeg);
+            }
+            Files.move(temp.toPath(), destination.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            sendJs("window.nativeThumbnailSaved && window.nativeThumbnailSaved(" + JSONObject.quote(id) + ")");
+        } catch (Exception e) {
+            android.util.Log.w("LightWheel3D", "Could not save thumbnail " + id, e);
+        } finally {
+            if (temp.exists()) temp.delete();
         }
     }
 
@@ -322,6 +359,12 @@ public final class MainActivity extends Activity {
             if (id == null || id.isEmpty()) id = UUID.randomUUID().toString();
             JSONObject entry = findEntry(id);
             if (entry == null) entry = new JSONObject();
+            // If a missing entry is relinked to another document, don't show the old picture.
+            if (relinkingId != null && !entry.optString("uri", "").isEmpty()
+                && !documentIdentity(uri.toString()).equals(documentIdentity(entry.optString("uri")))) {
+                File oldPreview = thumbnailFile(id);
+                if (oldPreview != null && oldPreview.exists()) oldPreview.delete();
+            }
             try {
                 entry.put("id", id);
                 entry.put("uri", uri.toString());
@@ -470,6 +513,11 @@ public final class MainActivity extends Activity {
             String id = segments.get(1);
             JSONObject entry = findEntry(id);
             if (entry == null) return errorResponse(404, "History entry missing");
+            if ("thumb".equals(kind) && segments.size() == 2) {
+                File thumb = thumbnailFile(id);
+                if (thumb == null || !thumb.isFile()) return errorResponse(404, "Thumbnail not found");
+                return new WebResourceResponse("image/jpeg", null, new FileInputStream(thumb));
+            }
             if ("file".equals(kind)) {
                 Uri uri = Uri.parse(entry.optString("uri"));
                 InputStream in = getContentResolver().openInputStream(uri);
@@ -501,6 +549,10 @@ public final class MainActivity extends Activity {
                     try {
                         JSONObject copy = new JSONObject(entry.toString());
                         copy.put("exists", readable(Uri.parse(entry.optString("uri"))));
+                        File preview = thumbnailFile(entry.optString("id", ""));
+                        boolean hasPreview = preview != null && preview.isFile() && preview.length() > 100;
+                        copy.put("hasThumbnail", hasPreview);
+                        if (hasPreview) copy.put("thumbnailVersion", preview.lastModified());
                         result.put(copy);
                     } catch (Exception ignored) {}
                 }
@@ -509,6 +561,9 @@ public final class MainActivity extends Activity {
         }
         @JavascriptInterface public void ready() { webReady = true; }
         @JavascriptInterface public void saveImage(String dataUrl) { writeScreenshot(dataUrl); }
+        @JavascriptInterface public void saveThumbnail(String id, String jpegDataUrl) {
+            writeThumbnail(id, jpegDataUrl);
+        }
         @JavascriptInterface public void pickModel() { runOnUiThread(() -> requestFile(null)); }
         @JavascriptInterface public void relink(String id) { runOnUiThread(() -> requestFile(id)); }
         @JavascriptInterface public void pickFolder(String id) { runOnUiThread(() -> requestFolder(id)); }
@@ -516,6 +571,6 @@ public final class MainActivity extends Activity {
             removeEntry(id);
             sendJs("window.refreshLibrary && window.refreshLibrary(false)");
         }
-        @JavascriptInterface public String version() { return "1.0"; }
+        @JavascriptInterface public String version() { return "1.2"; }
     }
 }
