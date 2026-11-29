@@ -43,6 +43,13 @@ input[type=range]{width:100%;height:19px;accent-color:#76d6e9;margin:1px 0 6px;c
 #recentList{display:flex;flex-direction:column;gap:7px;margin-top:8px}
 .history{padding:8px;border-radius:10px;background:#182733c4;border:1px solid #47617477;overflow:hidden}
 .history.missing{border-color:#b86e6b;background:#3825279a}
+.historyBody{display:flex;align-items:flex-start;gap:8px}
+.historyContent{flex:1;min-width:0}
+.thumbButton{display:flex;align-items:center;justify-content:center;position:relative;flex:0 0 78px;width:78px;height:78px;overflow:hidden;border:1px solid #536d7e;border-radius:9px;background:#0d1822;color:#80a1b3;padding:0;touch-action:manipulation}
+.thumbButton:active{border-color:#7bcde0}
+.thumbPlaceholder{font-weight:800;font-size:15px;letter-spacing:.08em;opacity:.75}
+.thumbImage{width:100%;height:100%;object-fit:contain;position:absolute;inset:0;background:#0d1822}
+@media(max-width:600px){.thumbButton{flex-basis:65px;width:65px;height:65px}}
 .hrow{display:flex;gap:7px;align-items:start;justify-content:space-between}.hname{font-weight:650;font-size:11px;overflow-wrap:anywhere}.hsub{color:#8fa6b9;font-size:9px;margin:3px 0 5px;word-break:break-all;line-height:1.3}.lost{font-size:9px;color:var(--bad);font-weight:800}.history .btnrow .btn{font-size:9px;padding:5px 5px;min-width:40px}
 #notice{position:absolute;top:153px;left:50%;transform:translateX(-50%);background:#172a36ed;border:1px solid #587e8c;color:#e0f4f5;border-radius:10px;max-width:min(500px,80vw);padding:9px 13px;pointer-events:none;z-index:12;opacity:0;transition:opacity .2s;font-size:11px;text-align:center}
 #notice.show{opacity:1}
@@ -91,7 +98,7 @@ window.addEventListener('unhandledrejection',e=>{const n=document.getElementById
   </div>
   <div class="tabView" id="recent">
     <div class="btnrow"><button class="btn primary" id="chooseFile2">＋ 파일 추가</button><button class="btn" id="refresh">경로 검사 ↻</button></div>
-    <p style="font-size:10px;color:#9eb0c0;margin:8px 0 5px">저장된 문서 URI의 읽기 권한을 보존합니다. 누락된 파일은 빨간색으로 표시됩니다.</p>
+    <p style="font-size:10px;color:#9eb0c0;margin:8px 0 5px">모델을 처음 열면 미리보기 이미지가 자동으로 저장됩니다. 경로가 없어진 파일은 빨간색으로 표시됩니다.</p>
     <div id="recentList"></div>
   </div>
   <div class="tabView" id="info">
