@@ -14,7 +14,22 @@ android {
         versionName '1.2'
     }
 
+    // GitHub Actions uses a cached debug key so later APK builds can upgrade
+    // without changing their certificate. Local builds keep AGP's default.
+    signingConfigs {
+        persistentDebug {
+            storeFile rootProject.file('.ci-signing/debug.keystore')
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+        }
+    }
     buildTypes {
+        debug {
+            if (rootProject.file('.ci-signing/debug.keystore').isFile()) {
+                signingConfig signingConfigs.persistentDebug
+            }
+        }
         release {
             minifyEnabled false
         }
