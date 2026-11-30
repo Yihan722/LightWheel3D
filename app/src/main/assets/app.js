@@ -22,6 +22,8 @@ let lightElevation = 35;
 const alertedMissingIds = new Set();
 let timer;
 let thumbnailTimer = null;
+let lightSaveTimer = null;
+const LIGHT_SETTINGS_KEY = 'lightwheel3d-light-settings-v1';
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color('#0e131c');
@@ -99,6 +101,7 @@ function setAzimuthFromPointer(e){
   const x=e.clientX-rect.left-rect.width/2, y=e.clientY-rect.top-rect.height/2;
   wheelAzimuth=(Math.round(THREE.MathUtils.radToDeg(Math.atan2(x,-y)))+360)%360;
   updateLight();
+  scheduleLightSave();
 }
 let wheelDragging=false;
 $('wheelRing').addEventListener('pointerdown',e=>{
@@ -108,7 +111,7 @@ $('wheelRing').addEventListener('pointerdown',e=>{
 $('wheelRing').addEventListener('pointermove',e=>{if(wheelDragging){setAzimuthFromPointer(e);e.preventDefault();}});
 $('wheelRing').addEventListener('pointerup',()=>wheelDragging=false);
 $('wheelRing').addEventListener('pointercancel',()=>wheelDragging=false);
-$('lightElev').addEventListener('input',e=>{lightElevation=Number(e.target.value);updateLight();});
+$('lightElev').addEventListener('input',e=>{lightElevation=Number(e.target.value);updateLight();scheduleLightSave();});
 
 function refreshPov(){
   const v=camera.position.clone().sub(controls.target);
@@ -155,16 +158,75 @@ $('panRight').onclick=()=>pan(1,0);
 $('panUp').onclick=()=>pan(0,1);
 $('panDown').onclick=()=>pan(0,-1);
 
+function saveLightSettings() {
+  try {
+    localStorage.setItem(LIGHT_SETTINGS_KEY, JSON.stringify({
+      azimuth:wheelAzimuth, elevation:lightElevation,
+      directional:keyLight.intensity, ambient:hemisphere.intensity,
+      color:'#'+keyLight.color.getHexString(),
+      shadows:$('shadows').checked,
+      forceLit:$('forceLit').checked
+    }));
+  } catch(e) { console.warn('Light settings could not be saved:',e); }
+}
+function scheduleLightSave(){
+  clearTimeout(lightSaveTimer);
+  lightSaveTimer=setTimeout(()=>{lightSaveTimer=null;saveLightSettings();},120);
+}
+function restoreLightSettings(){
+  let settings;
+  try { settings=JSON.parse(localStorage.getItem(LIGHT_SETTINGS_KEY)||'null'); }
+  catch(e) { console.warn('Light settings could not be read:',e); return; }
+  if(!settings||typeof settings!=='object')return;
+  function savedNumber(value,fallback,min,max){
+    return typeof value==='number' && Number.isFinite(value)
+      ? clamp(value,min,max) : fallback;
+  }
+  wheelAzimuth=((savedNumber(settings.azimuth,wheelAzimuth,0,360)%360)+360)%360;
+  lightElevation=savedNumber(settings.elevation,lightElevation,-85,85);
+  keyLight.intensity=savedNumber(settings.directional,keyLight.intensity,0,6);
+  hemisphere.intensity=savedNumber(settings.ambient,hemisphere.intensity,0,3);
+  if(typeof settings.color==='string' && /^#[0-9a-fA-F]{6}$/.test(settings.color)){
+    keyLight.color.set(settings.color);
+  }
+  if(typeof settings.shadows==='boolean')$('shadows').checked=settings.shadows;
+  if(typeof settings.forceLit==='boolean')$('forceLit').checked=settings.forceLit;
+  $('keyIntensity').value=keyLight.intensity;
+  $('keyIntensityVal').textContent=keyLight.intensity.toFixed(1);
+  $('ambient').value=hemisphere.intensity;
+  $('ambientVal').textContent=hemisphere.intensity.toFixed(1);
+  $('lightColor').value='#'+keyLight.color.getHexString();
+  keyLight.castShadow=$('shadows').checked;
+  renderer.shadowMap.enabled=$('shadows').checked;
+  ground.visible=$('shadows').checked;
+  updateLight();
+}
+window.addEventListener('pagehide',()=>{clearTimeout(lightSaveTimer);saveLightSettings();});
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden){clearTimeout(lightSaveTimer);saveLightSettings();}
+});
 $('keyIntensity').addEventListener('input',e=>{
-  keyLight.intensity=Number(e.target.value); $('keyIntensityVal').textContent=keyLight.intensity.toFixed(1);
+  keyLight.intensity=Number(e.target.value);
+  $('keyIntensityVal').textContent=keyLight.intensity.toFixed(1);
+  scheduleLightSave();
 });
 $('ambient').addEventListener('input',e=>{
-  hemisphere.intensity=Number(e.target.value); $('ambientVal').textContent=hemisphere.intensity.toFixed(1);
+  hemisphere.intensity=Number(e.target.value);
+  $('ambientVal').textContent=hemisphere.intensity.toFixed(1);
+  scheduleLightSave();
 });
-$('lightColor').addEventListener('input',e=>keyLight.color.set(e.target.value));
-$('shadows').onchange=e=>{keyLight.castShadow=e.target.checked;ground.visible=e.target.checked;renderer.shadowMap.enabled=e.target.checked;};
+$('lightColor').addEventListener('input',e=>{keyLight.color.set(e.target.value);scheduleLightSave();});
+$('shadows').onchange=e=>{
+  keyLight.castShadow=e.target.checked;
+  ground.visible=e.target.checked;
+  renderer.shadowMap.enabled=e.target.checked;
+  scheduleLightSave();
+};
 $('grid').onchange=e=>grid.visible=e.target.checked;
-$('forceLit').onchange=()=>{ if(currentId){toast('조명 적용 설정 변경: 모델을 다시 불러옵니다');openEntry(currentId);} };
+$('forceLit').onchange=()=>{
+  scheduleLightSave();
+  if(currentId){toast('조명 적용 설정 변경: 모델을 다시 불러옵니다');openEntry(currentId);}
+};
 
 function fitCamera(){
   if(!currentModel) {controls.target.set(0,0,0);camera.position.set(3,1.4,4);controls.update();return;}
@@ -353,34 +415,98 @@ async function openEntry(id){
 }
 
 // Create compact local previews of the 3D canvas, excluding all UI overlays.
-function cacheModelThumbnail(id, expectedModel) {
-  if (thumbnailTimer) clearTimeout(thumbnailTimer);
-  if (!Native || typeof Native.saveThumbnail !== 'function') return;
-  // Give asynchronously loaded OBJ/FBX material textures time to settle.
-  thumbnailTimer = setTimeout(() => {
-    thumbnailTimer = null;
-    if (currentId !== id || currentModel !== expectedModel) return;
-    try {
-      renderer.render(scene, camera);
-      const source = renderer.domElement;
-      if (!source.width || !source.height) return;
-      const preview = document.createElement('canvas');
-      preview.width = 240;
-      preview.height = 160;
-      const ctx = preview.getContext('2d', {alpha:false});
-      if (!ctx) return;
-      ctx.fillStyle = '#0e131c';
-      ctx.fillRect(0, 0, preview.width, preview.height);
-      const scale = Math.min(preview.width / source.width, preview.height / source.height);
-      const w = source.width * scale, h = source.height * scale;
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(source, (preview.width - w) / 2, (preview.height - h) / 2, w, h);
-      Native.saveThumbnail(id, preview.toDataURL('image/jpeg', 0.8));
-    } catch (e) {
-      console.warn('Preview image could not be saved:', e);
+// Preview framing is independent of the phone screen and current zoom.
+// Fit the actual mesh bounds into a square with a small, consistent margin.
+function makeThumbnailCamera(model) {
+  const box = new THREE.Box3().setFromObject(model);
+  if (box.isEmpty()) return null;
+  const center = box.getCenter(new THREE.Vector3());
+  const size = box.getSize(new THREE.Vector3());
+  const radius = Math.max(size.length()*0.5, 0.000001);
+  const direction = camera.position.clone().sub(controls.target);
+  if (direction.lengthSq()<1e-12) direction.set(0.7,0.35,1);
+  direction.normalize();
+
+  const cam = new THREE.PerspectiveCamera(44, 1, 0.001, 10000);
+  cam.up.copy(camera.up);
+  cam.position.copy(center).add(direction);
+  cam.lookAt(center);
+  cam.updateMatrixWorld(true);
+
+  const right = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld,0);
+  const up = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld,1);
+  const tanHalf=Math.tan(angle(cam.fov*0.5));
+  const fill=0.90;
+  const corner=new THREE.Vector3();
+  let distance=radius*0.05;
+  for(const x of [box.min.x,box.max.x]){
+    for(const y of [box.min.y,box.max.y]){
+      for(const z of [box.min.z,box.max.z]){
+        corner.set(x,y,z).sub(center);
+        distance=Math.max(distance,
+          corner.dot(direction)+Math.abs(corner.dot(right))/(tanHalf*fill),
+          corner.dot(direction)+Math.abs(corner.dot(up))/(tanHalf*fill));
+      }
     }
-  }, 850);
+  }
+  distance=Math.max(distance*1.02,radius*0.1,0.00001);
+  cam.position.copy(center).addScaledVector(direction,distance);
+  cam.near=Math.max(0.000001,Math.min(radius*0.001,(distance-radius)*0.1));
+  cam.far=Math.max(distance+radius*4,cam.near*1000);
+  cam.updateProjectionMatrix();
+  cam.updateMatrixWorld(true);
+  return cam;
+}
+
+function cacheModelThumbnail(id, expectedModel){
+  if(thumbnailTimer)clearTimeout(thumbnailTimer);
+  if(typeof Native?.saveThumbnail!=='function')return;
+  // Give asynchronously loaded materials time to settle.
+  thumbnailTimer=setTimeout(()=>{
+    thumbnailTimer=null;
+    if(currentId!==id||currentModel!==expectedModel)return;
+    const thumbCamera=makeThumbnailCamera(expectedModel);
+    if(!thumbCamera)return;
+
+    const side=256;
+    const target=new THREE.WebGLRenderTarget(side,side,{depthBuffer:true,stencilBuffer:false});
+    target.texture.colorSpace=THREE.SRGBColorSpace;
+    const oldTarget=renderer.getRenderTarget();
+    const viewport=new THREE.Vector4();
+    const scissor=new THREE.Vector4();
+    renderer.getViewport(viewport);
+    renderer.getScissor(scissor);
+    const scissorTest=renderer.getScissorTest();
+
+    try{
+      renderer.setRenderTarget(target);
+      renderer.setViewport(0,0,side,side);
+      renderer.setScissorTest(false);
+      renderer.clear(true,true,true);
+      renderer.render(scene,thumbCamera);
+      const pixels=new Uint8Array(side*side*4);
+      renderer.readRenderTargetPixels(target,0,0,side,side,pixels);
+      const preview=document.createElement('canvas');
+      preview.width=side;preview.height=side;
+      const ctx=preview.getContext('2d',{alpha:false});
+      if(!ctx)return;
+      const image=ctx.createImageData(side,side);
+      // WebGL's buffer starts at the lower-left corner.
+      for(let y=0;y<side;y++){
+        const from=(side-1-y)*side*4;
+        image.data.set(pixels.subarray(from,from+side*4),y*side*4);
+      }
+      ctx.putImageData(image,0,0);
+      Native.saveThumbnail(id,preview.toDataURL('image/jpeg',0.84));
+    }catch(e){console.warn('Model preview capture failed:',e);}
+    finally{
+      renderer.setRenderTarget(oldTarget);
+      renderer.setViewport(viewport);
+      renderer.setScissor(scissor);
+      renderer.setScissorTest(scissorTest);
+      target.dispose();
+    }
+  },850);
 }
 
 function showTab(name){
@@ -504,6 +630,7 @@ function createDemo(){
   $('modelTag').textContent='조명 테스트 장면 · GLB/FBX/OBJ 파일을 여세요';
   $('detail').textContent='테스트 장면: 텍스처 큐브 + 금속 구. 두 재질에 동일한 조명 방향이 적용됩니다. 파일을 열면 테스트 장면은 사라집니다.';
 }
+restoreLightSettings();
 createDemo();
 
 const clock=new THREE.Clock();
@@ -521,9 +648,9 @@ function onResize(){
 }
 window.addEventListener('resize',onResize);
 updateLight();
-ground.visible=true;
+ground.visible=$('shadows').checked;
 refreshPov();
 draw();
 Native.ready();
 await refreshLibrary(true);
-toast('GLB · FBX · OBJ | 우측 원형 휠로 조명 방향 조절',3200);
+toast('GLB · FBX · OBJ | 조명 설정 자동 저장 · 우측 하단 휠',3200);
