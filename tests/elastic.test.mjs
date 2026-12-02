@@ -36,6 +36,8 @@ function runPress(model,click,dragPx=50){
   tool.setEnabled(true);
   tool.press(pointer(click));
   assert.equal(tool.dragging,true,'surface press must engage');
+  for(let i=0;i<1200 && tool.preparing;i++)tool.update(1/60);
+  assert.equal(tool.preparing,false,'small geometry should prepare in bounded frames');
   assert.ok(tool.affected>1,'selection must cover a neighborhood');
   tool.move(pointer(click,dragPx,0));
   for(let i=0;i<24;i++) tool.update(1/60);
@@ -93,4 +95,62 @@ assert.ok(Math.abs(baseline.brushRadius-baselineRadius)<1e-5,
   'irrelevant model size must not expand local deformation brush');
 baseline.abort();
 
-console.log('PASS: local surface brush, detached eye protection, UV seam welding, cross-mesh boundary continuity, spring restoration, large model independence');
+// Test D: a second touch during spring-back must immediately start a new pull.
+// OrbitControls must never receive canvas touches while elastic mode is enabled.
+const touchControls={enabled:true,enableDamping:true,update(){}};
+const touchTool=new ElasticPull(canvas,camera,touchControls,()=>character,()=>{});
+touchTool.setEnabled(true);
+assert.equal(touchControls.enabled,false,'orbit is disabled for the whole elastic mode');
+let consumed=0;
+function touchAt(position,dx=0) {
+  const e=pointer(position,dx,0);
+  e.preventDefault=()=>{consumed++;};
+  return e;
+}
+touchTool.press(touchAt(grab));
+for(let i=0;i<1200 && touchTool.preparing;i++)touchTool.update(1/60);
+assert.equal(touchTool.dragging,true);
+touchTool.move(touchAt(grab,40));
+for(let i=0;i<16;i++)touchTool.update(1/60);
+touchTool.end(touchAt(grab,40));
+assert.equal(touchTool.dragging,false);
+assert.equal(touchTool.isActive(),true,'previous patch should be springing back');
+touchTool.press(touchAt(grab));
+assert.equal(touchTool.dragging,true,'immediate retouch must engage, not orbit');
+assert.equal(touchControls.enabled,false,'orbit stays disabled during retouch');
+touchTool.end(touchAt(grab));
+touchTool.setEnabled(false);
+assert.equal(touchControls.enabled,true,'orbit is restored on exiting elastic mode');
+assert.ok(consumed>=4,'all elastic gestures should be consumed');
+
+// Test E: dense geometry should be prepared incrementally, without rejecting
+// counts above both former hard limits: 320K mesh vertices and 45K candidates.
+const dense=new THREE.Mesh(
+  new THREE.PlaneGeometry(2.5,2.5,575,575),
+  new THREE.MeshStandardMaterial({side:THREE.DoubleSide})
+);
+dense.updateMatrixWorld(true);
+const denseTool=new ElasticPull(canvas,camera,touchControls,()=>dense,()=>{});
+denseTool.setEnabled(true);
+denseTool.setRadius(.80);
+const center=new THREE.Vector3(0,0,0);
+denseTool.press(touchAt(center));
+assert.equal(denseTool.dragging,true,'dense touch should be accepted');
+assert.equal(denseTool.preparing,true,'dense preparation should yield to the UI');
+let frames=0;
+while(denseTool.preparing&&frames<5000){
+  denseTool.update(1/60);
+  frames++;
+}
+assert.equal(denseTool.preparing,false,'dense preparation must finish');
+assert.ok(denseTool.affected>45000,'must support >45K affected vertices');
+denseTool.move(touchAt(center,44));
+for(let i=0;i<180;i++)denseTool.update(1/60);
+assert.ok(denseTool.delta.length()>0,'dense mesh patch must deform');
+denseTool.abort();
+assert.equal(denseTool.isActive(),false);
+assert.equal(dense.geometry.getAttribute('position').count,576*576,
+  'dense geometry must be preserved');
+denseTool.setEnabled(false);
+
+console.log('PASS: connected surface and seams, detached eye, rapid consecutive touches with orbit lock, >320K vertices and >45K affected vertices with bounded frame processing ('+frames+' preparation frames)');
