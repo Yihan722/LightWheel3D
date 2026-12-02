@@ -220,18 +220,12 @@ export class ElasticPull {
     this.stopEvent(e);
     // Finger-sized screen-space brush. Unlike whole-model percentages, its
     // size stays local even when a full-body character is imported.
-    const box=new THREE.Box3().setFromObject(model);
-    const size=box.getSize(new THREE.Vector3()).length();
     this.camera.getWorldDirection(_tmpDir);
     const depth=Math.max(.0001,hit.point.clone().sub(this.camera.position).dot(_tmpDir));
     const screenH=Math.max(1,this.canvas.getBoundingClientRect().height);
     const fov=this.camera.isPerspectiveCamera?THREE.MathUtils.degToRad(this.camera.fov):Math.PI/3;
     const worldPerPx=this.camera.isOrthographicCamera?(this.camera.top-this.camera.bottom)/screenH:2*depth*Math.tan(fov/2)/screenH;
-    this.brushRadius=THREE.MathUtils.clamp(
-      worldPerPx*65*(this.radiusRatio/.38),
-      Math.max(size*.0008,1e-7),
-      Math.max(size*.34,1e-6)
-    );
+    this.brushRadius=Math.max(worldPerPx*65*(this.radiusRatio/.38),1e-7);
     this.start.copy(hit.point);
     // All dragging happens on a camera-facing plane through the surface hit.
     this.camera.getWorldDirection(_tmpDir);
@@ -245,10 +239,10 @@ export class ElasticPull {
     model.traverse(mesh=>{
       if(!mesh.isMesh||!mesh.visible||!mesh.geometry?.attributes?.position)return;
       const geo=mesh.geometry,pos=geo.getAttribute('position');
-      scanned+=pos.count;
-      if(scanned>320000)return;
       const meshBox=new THREE.Box3().setFromObject(mesh);
       if(meshBox.distanceToPoint(this.start)>radius)return;
+      scanned+=pos.count;
+      if(scanned>320000)return;
       const invWorld3=new THREE.Matrix3().setFromMatrix4(mesh.matrixWorld).invert();
       const selected=[];
       const normal=geo.getAttribute('normal');
