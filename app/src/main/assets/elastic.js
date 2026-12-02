@@ -50,25 +50,28 @@ function* buildSurfacePatch(parts, hit, origin, radius){
     }
     const edges=new Map();
     const faceCount=index?Math.floor(index.count/3):Math.floor(nVertices/3);
-    totalTriangles+=faceCount;
-    for(let f=0;f<faceCount;f++){
-      if((f % 2048)===0)yield;
-      const a=index?index.getX(f*3):f*3;
-      const b=index?index.getX(f*3+1):f*3+1;
-      const c=index?index.getX(f*3+2):f*3+2;
-      const ids=[nodeByIndex.get(a),nodeByIndex.get(b),nodeByIndex.get(c)];
-      // An edge may cross the outer brush boundary; the nodes outside the
-      // working set are treated as fixed anchors during deformation.
-      for(const [i,j] of [[0,1],[1,2],[2,0]]){
-        const na=ids[i],nb=ids[j];
-        if(na===undefined||nb===undefined||na===nb)continue;
-        const pa=nodes[na].pos,pb=nodes[nb].pos;
-        link(na,nb,pa.distanceTo(pb));
-        const low=Math.min(na,nb),high=Math.max(na,nb);
-        const localKey=low+':'+high;
-        const prev=edges.get(localKey);
-        if(prev){prev.count++;continue;}
-        edges.set(localKey,{a:na,b:nb,count:1});
+    // AABB chunk pruning avoids walking hundreds of thousands of unrelated
+    // triangles after the idle-built broadphase has become available.
+    const ranges=nearbyIndexedRanges(part,origin,radius);
+    for(const [first,last] of ranges){
+      totalTriangles+=last-first;
+      for(let f=first;f<last;f++){
+        if((f % 1024)===0)yield;
+        const a=index?index.getX(f*3):f*3;
+        const b=index?index.getX(f*3+1):f*3+1;
+        const c=index?index.getX(f*3+2):f*3+2;
+        const ids=[nodeByIndex.get(a),nodeByIndex.get(b),nodeByIndex.get(c)];
+        for(const [i,j] of [[0,1],[1,2],[2,0]]){
+          const na=ids[i],nb=ids[j];
+          if(na===undefined||nb===undefined||na===nb)continue;
+          const pa=nodes[na].pos,pb=nodes[nb].pos;
+          link(na,nb,pa.distanceTo(pb));
+          const low=Math.min(na,nb),high=Math.max(na,nb);
+          const localKey=low+':'+high;
+          const prev=edges.get(localKey);
+          if(prev){prev.count++;continue;}
+          edges.set(localKey,{a:na,b:nb,count:1});
+        }
       }
     }
     // A boundary edge is an edge belonging to only one triangle after
@@ -594,8 +597,30 @@ export class ElasticPull {
       const test=new THREE.Vector3(),v=new THREE.Vector3(),n=new THREE.Vector3();
       const skin=mesh.isSkinnedMesh&&typeof mesh.applyBoneTransform==='function';
       const selected=[];
-      for(let i=0;i<position.count;i++){
-        if((i%1024)===0)yield;
+      const chunkIndex=isStaticSurface(mesh)?this.indexCache.get(source):null;
+      // For a warmed static mesh, inspect only vertices referenced by
+      // triangles whose precomputed bounding boxes touch the brush.
+      // The original full scan remains as a correctness fallback.
+      let candidateIds=null;
+      if(chunkIndex?.complete){
+        candidateIds=new Set();
+        const partLike={mesh,originalGeometry:source,chunkIndex};
+        for(const [from,to] of nearbyIndexedRanges(partLike,this.start,radius)){
+          for(let face=from;face<to;face++){
+            if((face%512)===0)yield;
+            const a=source.index?source.index.getX(face*3):face*3;
+            const b=source.index?source.index.getX(face*3+1):face*3+1;
+            const c=source.index?source.index.getX(face*3+2):face*3+2;
+            candidateIds.add(a);candidateIds.add(b);candidateIds.add(c);
+          }
+        }
+      }
+      const iterator=candidateIds||{
+        *[Symbol.iterator](){for(let i=0;i<position.count;i++)yield i;}
+      };
+      let checked=0;
+      for(const i of iterator){
+        if((++checked%768)===0)yield;
         mesh.getVertexPosition(i,v);
         test.copy(v).applyMatrix4(mesh.matrixWorld).sub(this.start);
         const dsq=test.lengthSq();
@@ -609,7 +634,7 @@ export class ElasticPull {
       if(!selected.length)continue;
       candidates+=selected.length;
       this.parts.push({mesh,originalGeometry:source,workingGeometry:source,
-        selected,invWorld3,skin,oldFrustumCulled:mesh.frustumCulled});
+        selected,invWorld3,skin,chunkIndex,oldFrustumCulled:mesh.frustumCulled});
       yield;
     }
     if(!candidates){
