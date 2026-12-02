@@ -218,6 +218,7 @@ export class ElasticPull {
     this.velocity=new THREE.Vector3();this.raycaster=new THREE.Raycaster();
     this.ndc=new THREE.Vector2();this.start=new THREE.Vector3();this.plane=new THREE.Plane();
     this.brushRadius=1;this.affected=0;this.sweep=null;this.sweeps=0;
+    this.preparationFrames=0;
     this.wasDamping=controls?.enableDamping;
     for(const event of ['pointerdown','pointermove','pointerup','pointercancel']){
       const fn=event==='pointerdown'?this.press.bind(this):event==='pointermove'?this.move.bind(this):this.end.bind(this);
@@ -275,6 +276,7 @@ export class ElasticPull {
     this.dragging=true;this.pointerId=e.pointerId;
     this.target.set(0,0,0);this.delta.set(0,0,0);this.velocity.set(0,0,0);
     this.preparing=true;
+    this.preparationFrames=0;
     this.preparation=this.prepare(model,hit);
     try{this.canvas.setPointerCapture?.(e.pointerId);}catch(_){}
     this.advancePreparation(1.5);
@@ -380,6 +382,9 @@ export class ElasticPull {
   }
   advancePreparation(budgetMs=3.5){
     if(!this.preparing||!this.preparation)return;
+    if(++this.preparationFrames===18){
+      this.notify('고밀도 표면을 나누어 계산하고 있습니다. 잡은 손가락을 유지하세요.',2200);
+    }
     const start=performance.now();
     let count=0;
     try{
@@ -440,7 +445,10 @@ export class ElasticPull {
        &&this.velocity.length()<this.brushRadius*.006){
       this.cleanup();return;
     }
-    if(!this.sweep)this.sweep={part:0,item:0,delta:this.delta.clone()};
+    if(!this.sweep){
+      if(this.appliedDelta&&this.appliedDelta.distanceToSquared(this.delta)<this.brushRadius*this.brushRadius*1e-10)return;
+      this.sweep={part:0,item:0,delta:this.delta.clone()};
+    }
     const sweep=this.sweep,started=performance.now();
     let count=0;
     while(sweep.part<this.parts.length&&count<4096){
@@ -471,12 +479,13 @@ export class ElasticPull {
       if(performance.now()-started>=2.8)break;
     }
     if(sweep.part>=this.parts.length){
+      this.appliedDelta=sweep.delta;
       this.sweep=null;
       this.sweeps++;
     }
   }
   cleanup(){
-    this.preparation=null;this.preparing=false;this.sweep=null;
+    this.preparation=null;this.preparing=false;this.sweep=null;this.appliedDelta=null;
     for(const p of this.parts){
       if(p.workingGeometry!==p.originalGeometry){
         p.mesh.geometry=p.originalGeometry;
@@ -484,7 +493,7 @@ export class ElasticPull {
       }
       p.mesh.frustumCulled=p.oldFrustumCulled;
     }
-    this.parts=[];this.affected=0;this.sweeps=0;
+    this.parts=[];this.affected=0;this.sweeps=0;this.preparationFrames=0;
     this.delta.set(0,0,0);this.target.set(0,0,0);this.velocity.set(0,0,0);
     this.dragging=false;this.pointerId=null;
   }
