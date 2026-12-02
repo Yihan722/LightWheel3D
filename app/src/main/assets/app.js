@@ -440,6 +440,9 @@ async function openEntry(id,{refreshPreview=false}={}){
       mixer.clipAction(parsed.animations[0]).play();
     }
     fitCamera(modelBox);
+    // Populate triangle broadphase in small idle slices *after* the model is
+    // already visible. Nothing is built synchronously while loading files.
+    elastic.warmup(currentModel);
     updateInfo(entry,currentModel,parsed.animations||[],modelBox);
     if(!entry.hasThumbnail||refreshPreview)cacheModelThumbnail(id,currentModel,modelBox);
     const finishedAt=performance.now();
