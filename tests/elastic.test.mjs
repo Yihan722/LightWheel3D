@@ -132,6 +132,23 @@ assert.equal(cheek.tool.patchCacheHits,1,
 assert.ok(cheek.tool.affected>0);
 releaseAndCheck(cheek);
 
+// Real application default: fast local grab bypasses geodesic graph and
+// never selects a separate nearby eye, regardless of model complexity.
+const fastTool=new ElasticPull(canvas,camera,{},()=>character,()=>{});
+fastTool.setFastGrab(true);fastTool.setEnabled(true);
+fastTool.press(pointer(grab));
+let fastFrames=0;
+while(fastTool.preparing&&fastFrames++<500)fastTool.update(1/60);
+assert.equal(fastTool.preparing,false,'local fast brush should finish');
+assert.ok(fastTool.affected>0,'fast mode should select a useful brush');
+assert.equal(fastTool.workerRuns,0,'fast mode must skip slow surface graph Worker');
+assert.equal(fastTool.controlGroups,0,'fast mode does not build geodesic controls');
+assert.ok(fastTool.parts.every(p=>p.mesh===sphere),
+  'fast mode must not select a spatially close detached eye');
+fastTool.move(pointer(grab,42));
+for(let i=0;i<20;i++)fastTool.update(1/60);
+assert.ok(fastTool.delta.length()>0,'fast mode should visibly drag');
+fastTool.abort();fastTool.setEnabled(false);
 // Test B: two separately imported adjacent mesh objects, with an EXACT shared seam.
 const left=new THREE.Mesh(new THREE.PlaneGeometry(1,2,10,20).toNonIndexed(),new THREE.MeshStandardMaterial());
 const right=new THREE.Mesh(new THREE.PlaneGeometry(1,2,10,20).toNonIndexed(),new THREE.MeshStandardMaterial());
