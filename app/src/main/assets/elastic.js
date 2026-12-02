@@ -534,6 +534,8 @@ export class ElasticPull {
     this.indexCache=new WeakMap();
     this.poseIndexCache=new WeakMap();
     this.poseIndexBuilds=0;
+    this.patchCache=null;
+    this.patchCacheHits=0;
     this.indexBuilder=null;
     this.warmupFrames=0;
     this.hitReady=false;
@@ -558,6 +560,7 @@ export class ElasticPull {
       this.gpuMaterials.delete(mesh);
     });
     if(this.activeModel===model)this.activeModel=null;
+    if(this.patchCache?.model===model)this.patchCache=null;
   }
   warmup(model){
     if(this.activeModel && this.activeModel!==model)this.disposeModel(this.activeModel);
@@ -788,11 +791,64 @@ export class ElasticPull {
     try{this.canvas.setPointerCapture?.(e.pointerId);}catch(_){}
     this.advancePreparation(1.5);
   }
+  lookupPatch(model,hit,radius){
+    const cache=this.patchCache;
+    if(!cache||cache.model!==model||cache.hitMesh!==hit.object)return null;
+    if(Math.abs(cache.radius-radius)>radius*.02)return null;
+    if(cache.origin.distanceToSquared(hit.point)>(radius*.025)**2)return null;
+    if(cache.hitNormal.dot(hit.face.normal)<.99)return null;
+    // A cache hit requires identical source meshes, geometry versions,
+    // visibility and transforms. Never reuse skin/morph-dependent patches.
+    for(const state of cache.sceneState){
+      const mesh=state.mesh;
+      if(mesh.geometry!==state.geometry||mesh.visible!==state.visible||
+         mesh.matrixWorld.equals(state.matrix)===false ||
+         mesh.geometry.getAttribute('position')?.version!==state.version)return null;
+    }
+    return cache;
+  }
+  rememberPatch(model,hit,radius){
+    let dynamic=false;
+    const sceneState=[];
+    model.traverse(mesh=>{
+      if(!mesh.isMesh)return;
+      if(mesh.isSkinnedMesh||mesh.geometry?.morphAttributes?.position?.length){
+        dynamic=true;return;
+      }
+      sceneState.push({mesh,geometry:mesh.geometry,
+        matrix:mesh.matrixWorld.clone(),visible:mesh.visible,
+        version:mesh.geometry.getAttribute('position')?.version});
+    });
+    if(dynamic){this.patchCache=null;return;}
+    this.patchCache={model,origin:hit.point.clone(),radius,
+      hitMesh:hit.object,hitNormal:hit.face.normal.clone(),sceneState,
+      affected:this.affected,controlGroups:this.controlGroups,
+      controlCellSize:this.controlCellSize,rawControlNodes:this.rawControlNodes,
+      verticesPerControl:this.verticesPerControl,
+      parts:this.parts.map(p=>({mesh:p.mesh,originalGeometry:p.originalGeometry,
+        selected:p.selected,oldFrustumCulled:p.oldFrustumCulled}))};
+  }
   *prepare(model,hit){
     const radius=this.brushRadius,rSq=radius*radius;
     const hitNormal=hit.face.normal.clone().transformDirection(
       new THREE.Matrix4().extractRotation(hit.object.matrixWorld)).normalize();
     this.parts=[];
+    const cached=this.lookupPatch(model,hit,radius);
+    if(cached){
+      this.patchCacheHits++;
+      this.parts=cached.parts.map(p=>({
+        mesh:p.mesh,originalGeometry:p.originalGeometry,
+        workingGeometry:p.originalGeometry,selected:p.selected,
+        invWorld3:new THREE.Matrix3().setFromMatrix4(p.mesh.matrixWorld).invert(),
+        skin:false,chunkIndex:this.indexCache.get(p.originalGeometry),
+        oldFrustumCulled:p.oldFrustumCulled
+      }));
+      this.affected=cached.affected;
+      this.controlGroups=cached.controlGroups;
+      this.controlCellSize=cached.controlCellSize;
+      this.rawControlNodes=cached.rawControlNodes;
+      this.verticesPerControl=cached.verticesPerControl;
+    }else{
     let candidates=0;
     const meshes=[];
     model.traverse(mesh=>{if(mesh.isMesh&&mesh.visible&&mesh.geometry?.attributes?.position)meshes.push(mesh);});
@@ -870,6 +926,8 @@ export class ElasticPull {
       return false;
     }
     this.affected=connected;
+    this.rememberPatch(model,hit,radius);
+    }
     for(const part of this.parts){
       const source=part.originalGeometry;
       const sourcePosition=source.getAttribute('position');
