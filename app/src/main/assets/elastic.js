@@ -3,6 +3,181 @@
 // This is a visual inspection tool, not a soft-body physical simulation.
 import * as THREE from 'three';
 
+/**
+ * Surface-space selection for the soft grab.
+ * Weld duplicated UV-seam vertices *within* each mesh, walk triangle edges
+ * rather than through empty space, and bridge two different mesh objects
+ * only across a genuinely shared, aligned boundary edge.
+ */
+function buildSurfacePatch(parts, hit, origin, radius){
+  const q=Math.max(1e-7,radius*0.001);
+  const xyzKey=p=>[Math.round(p.x/q),Math.round(p.y/q),Math.round(p.z/q)].join(',');
+  const nodes=[];
+  const addNode=(pos,key,part)=>{
+    const n={pos:pos.clone(),key,part,neighbors:new Map(),distance:Infinity};
+    nodes.push(n);return nodes.length-1;
+  };
+  const link=(a,b,weight)=>{
+    if(a===undefined||b===undefined||a===b)return;
+    if(!(weight>=0)||!Number.isFinite(weight))return;
+    const aa=nodes[a].neighbors,bb=nodes[b].neighbors;
+    aa.set(b,Math.min(weight,aa.get(b)??Infinity));
+    bb.set(a,Math.min(weight,bb.get(a)??Infinity));
+  };
+  const seamEdges=new Map();
+  let totalTriangles=0;
+  for(let partId=0;partId<parts.length;partId++){
+    const part=parts[partId];
+    const mesh=part.mesh;
+    const index=part.workingGeometry.index;
+    const positions=part.workingGeometry.getAttribute('position');
+    const nVertices=positions.count;
+    const localWeld=new Map(),nodeByIndex=new Map();
+    part.surfaceIds=nodeByIndex;
+    const tmp=new THREE.Vector3();
+    for(const item of part.selected){
+      mesh.getVertexPosition(item.i,tmp);
+      tmp.applyMatrix4(mesh.matrixWorld);
+      const key=xyzKey(tmp);
+      let nodeId=localWeld.get(key);
+      if(nodeId===undefined){
+        nodeId=addNode(tmp,key,partId);
+        localWeld.set(key,nodeId);
+      }
+      nodeByIndex.set(item.i,nodeId);
+    }
+    const edges=new Map();
+    const faceCount=index?Math.floor(index.count/3):Math.floor(nVertices/3);
+    totalTriangles+=faceCount;
+    for(let f=0;f<faceCount;f++){
+      const a=index?index.getX(f*3):f*3;
+      const b=index?index.getX(f*3+1):f*3+1;
+      const c=index?index.getX(f*3+2):f*3+2;
+      const ids=[nodeByIndex.get(a),nodeByIndex.get(b),nodeByIndex.get(c)];
+      // An edge may cross the outer brush boundary; the nodes outside the
+      // working set are treated as fixed anchors during deformation.
+      for(const [i,j] of [[0,1],[1,2],[2,0]]){
+        const na=ids[i],nb=ids[j];
+        if(na===undefined||nb===undefined||na===nb)continue;
+        const pa=nodes[na].pos,pb=nodes[nb].pos;
+        link(na,nb,pa.distanceTo(pb));
+        const low=Math.min(na,nb),high=Math.max(na,nb);
+        const localKey=low+':'+high;
+        const prev=edges.get(localKey);
+        if(prev){prev.count++;continue;}
+        edges.set(localKey,{a:na,b:nb,count:1});
+      }
+    }
+    // A boundary edge is an edge belonging to only one triangle after
+    // within-mesh UV-seam welding.
+    for(const edge of edges.values()){
+      if(edge.count!==1)continue;
+      const a=nodes[edge.a],b=nodes[edge.b];
+      const seamKey=a.key<b.key?a.key+'|'+b.key:b.key+'|'+a.key;
+      const list=seamEdges.get(seamKey)||[];
+      list.push({partId,a:edge.a,b:edge.b});
+      seamEdges.set(seamKey,list);
+    }
+  }
+  for(const group of seamEdges.values()){
+    if(group.length<2)continue;
+    for(let i=0;i<group.length;i++){
+      for(let j=i+1;j<group.length;j++){
+        const a=group[i],b=group[j];
+        if(a.partId===b.partId)continue;
+        // Both endpoints must match, never merely lie close to another shell.
+        const a0=nodes[a.a],a1=nodes[a.b],b0=nodes[b.a],b1=nodes[b.b];
+        const mapA=a0.key===b0.key?[a.a,a.b]:a0.key===b1.key?[a.b,a.a]:null;
+        if(!mapA)continue;
+        // Require similar surface normals at both sides of the join.
+        const na=_averageSelectedNormal(parts[a.partId],a.a,a.b,nodes);
+        const nb=_averageSelectedNormal(parts[b.partId],b.a,b.b,nodes);
+        if(na&&nb&&na.dot(nb)<0.65)continue;
+        if(a0.key===b0.key){link(a.a,b.a,0);link(a.b,b.b,0);}
+        else{link(a.a,b.b,0);link(a.b,b.a,0);}
+      }
+    }
+  }
+  // Min-heap Dijkstra from the three vertices of the ray-hit face.
+  const startPart=parts.find(p=>p.mesh===hit.object);
+  if(!startPart)return 0;
+  const startIds=[hit.face.a,hit.face.b,hit.face.c]
+    .map(i=>startPart.surfaceIds.get(i)).filter(i=>i!==undefined);
+  if(startIds.length===0)return 0;
+  const heap=[];
+  const push=(id,dist)=>{
+    let i=heap.length;heap.push({id,dist});
+    while(i){const p=(i-1)>>1;if(heap[p].dist<=dist)break;heap[i]=heap[p];i=p;}
+    heap[i]={id,dist};
+  };
+  const pop=()=>{
+    const root=heap[0],last=heap.pop();
+    if(heap.length){
+      let i=0;
+      while(true){
+        const l=i*2+1,r=l+1;
+        if(l>=heap.length)break;
+        const child=r<heap.length&&heap[r].dist<heap[l].dist?r:l;
+        if(last.dist<=heap[child].dist)break;
+        heap[i]=heap[child];i=child;
+      }
+      heap[i]=last;
+    }
+    return root;
+  };
+  for(const id of new Set(startIds)){
+    const dist=nodes[id].pos.distanceTo(origin);
+    if(dist<nodes[id].distance){nodes[id].distance=dist;push(id,dist);}
+  }
+  while(heap.length){
+    const top=pop(),node=nodes[top.id];
+    if(top.dist>node.distance+1e-7)continue;
+    if(top.dist>radius)break;
+    for(const [other,length] of node.neighbors){
+      const d=top.dist+length;
+      if(d<radius && d<nodes[other].distance){
+        nodes[other].distance=d;push(other,d);
+      }
+    }
+  }
+  let affected=0;
+  for(const part of parts){
+    part.selected=part.selected.filter(item=>{
+      const nodeId=part.surfaceIds.get(item.i);
+      const d=nodeId===undefined?Infinity:nodes[nodeId].distance/radius;
+      if(d>=1)return false;
+      const t=Math.max(0,Math.min(1,(d-.38)/.62));
+      const smooth=t*t*t*(t*(t*6-15)+10);
+      item.weight=1-smooth;
+      return item.weight>.0001;
+    });
+    affected+=part.selected.length;
+    delete part.surfaceIds;
+  }
+  return affected;
+}
+function _averageSelectedNormal(part,idA,idB,nodes){
+  // Keep boundary bridging conservative; a missing normal permits joining
+  // only because coincident full edges already provide a strong constraint.
+  const geometry=part.workingGeometry;
+  const normal=geometry.getAttribute('normal');
+  if(!normal)return null;
+  const key1=nodes[idA].key,key2=nodes[idB].key;
+  const n=new THREE.Vector3(),t=new THREE.Vector3();
+  let count=0;
+  const normalMatrix=new THREE.Matrix3().getNormalMatrix(part.mesh.matrixWorld);
+  for(const item of part.selected){
+    const index=part.surfaceIds.get(item.i);
+    if(index===undefined)continue;
+    const k=nodes[index].key;
+    if(k!==key1&&k!==key2)continue;
+    t.fromBufferAttribute(normal,item.i).applyMatrix3(normalMatrix).normalize();
+    n.add(t);count++;
+    if(count>=8)break;
+  }
+  return count?n.normalize():null;
+}
+
 export class ElasticPull {
   constructor(canvas,camera,controls,getModel,notify){
     this.canvas=canvas;this.camera=camera;this.controls=controls;
@@ -43,8 +218,20 @@ export class ElasticPull {
     const hit=hits.find(h=>h.object?.isMesh && h.object.visible && h.face);
     if(!hit)return; // Missed the model: keep ordinary orbit controls.
     this.stopEvent(e);
+    // Finger-sized screen-space brush. Unlike whole-model percentages, its
+    // size stays local even when a full-body character is imported.
     const box=new THREE.Box3().setFromObject(model);
-    this.brushRadius=Math.max(box.getSize(new THREE.Vector3()).length()*.5*this.radiusRatio,1e-5);
+    const size=box.getSize(new THREE.Vector3()).length();
+    this.camera.getWorldDirection(_tmpDir);
+    const depth=Math.max(.0001,hit.point.clone().sub(this.camera.position).dot(_tmpDir));
+    const screenH=Math.max(1,this.canvas.getBoundingClientRect().height);
+    const fov=this.camera.isPerspectiveCamera?THREE.MathUtils.degToRad(this.camera.fov):Math.PI/3;
+    const worldPerPx=this.camera.isOrthographicCamera?(this.camera.top-this.camera.bottom)/screenH:2*depth*Math.tan(fov/2)/screenH;
+    this.brushRadius=THREE.MathUtils.clamp(
+      worldPerPx*65*(this.radiusRatio/.38),
+      Math.max(size*.0008,1e-7),
+      Math.max(size*.34,1e-6)
+    );
     this.start.copy(hit.point);
     // All dragging happens on a camera-facing plane through the surface hit.
     this.camera.getWorldDirection(_tmpDir);
@@ -123,10 +310,23 @@ export class ElasticPull {
     });
     if(scanned>320000 || candidates>45000 || candidates===0){
       this.cleanup();
-      this.notify(scanned>320000?'정점이 너무 많은 모델입니다. 탄성 변형을 건너뜁니다.':'변형할 표면 영역을 찾지 못했습니다.');
+      this.notify(scanned>320000?'정점이 너무 많은 모델입니다. 탄성 변형을 건너뜁니다.':'변형할 표면 영역을 찾지 못했습니다. 확대하거나 당기는 범위를 넓혀보세요.');
       return;
     }
-    this.affected=candidates;
+    const connected=buildSurfacePatch(this.parts,hit,this.start,this.brushRadius);
+    for(const part of [...this.parts]){
+      if(part.selected.length)continue;
+      part.mesh.geometry=part.originalGeometry;
+      part.mesh.frustumCulled=part.oldFrustumCulled;
+      part.workingGeometry.dispose();
+    }
+    this.parts=this.parts.filter(part=>part.selected.length);
+    if(!connected){
+      this.cleanup();
+      this.notify('인접한 표면을 찾지 못했습니다. 확대하거나 범위를 넓혀보세요.');
+      return;
+    }
+    this.affected=connected;
     this.dragging=true;this.pointerId=e.pointerId;
     this.target.set(0,0,0);this.delta.set(0,0,0);this.velocity.set(0,0,0);
     try{this.canvas.setPointerCapture(e.pointerId);}catch(_){}
