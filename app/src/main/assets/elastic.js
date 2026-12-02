@@ -363,6 +363,41 @@ function nearbyIndexedRanges(part,point,radius){
   return result;
 }
 
+
+// Fast GPU path: the source position/normal/UV buffers stay unchanged.
+// Only a single scalar influence attribute is uploaded once per grab.
+// Screen-space spring motion becomes one vec3 uniform per frame.
+function supportsGpuPull(mesh){
+  const materials=Array.isArray(mesh.material)?mesh.material:[mesh.material];
+  return materials.length>0 && materials.every(mat=>
+    mat && mat.isMaterial &&
+    !mat.isShaderMaterial && !mat.isRawShaderMaterial &&
+    !mat.isMeshToonMaterial && !mat.isMeshMatcapMaterial &&
+    (mat.isMeshStandardMaterial || mat.isMeshPhysicalMaterial ||
+     mat.isMeshPhongMaterial || mat.isMeshLambertMaterial ||
+     mat.isMeshBasicMaterial || mat.isMeshNormalMaterial));
+}
+function addGpuElasticShader(material,deltaUniform){
+  const copy=material.clone();
+  const before=copy.onBeforeCompile;
+  const oldKey=copy.customProgramCacheKey;
+  copy.onBeforeCompile=function(shader,renderer){
+    if(typeof before==='function')before.call(this,shader,renderer);
+    if(!shader.vertexShader.includes('#include <skinning_vertex>') ||
+       !shader.vertexShader.includes('#include <common>'))return;
+    shader.uniforms.uElasticDelta=deltaUniform;
+    shader.vertexShader=shader.vertexShader.replace('#include <common>',
+      '#include <common>\nattribute float elasticWeight;\nuniform vec3 uElasticDelta;');
+    shader.vertexShader=shader.vertexShader.replace('#include <skinning_vertex>',
+      '#include <skinning_vertex>\ntransformed.xyz += elasticWeight * uElasticDelta;');
+  };
+  copy.customProgramCacheKey=function(){
+    return (typeof oldKey==='function'?oldKey.call(this):'')+'|elastic-weight-v1';
+  };
+  copy.needsUpdate=true;
+  return copy;
+}
+
 export class ElasticPull {
   constructor(canvas,camera,controls,getModel,notify){
     this.canvas=canvas;this.camera=camera;this.controls=controls;
@@ -661,6 +696,37 @@ export class ElasticPull {
     for(const part of this.parts){
       const source=part.originalGeometry;
       const sourcePosition=source.getAttribute('position');
+      // Large patches are driven by GPU vertex displacement. Original
+      // geometry buffers are not modified, and the CPU spring updates only
+      // a vec3 uniform rather than all the vertex positions each frame.
+      if(part.selected.length>=3000 && supportsGpuPull(part.mesh)){
+        const weight=new Float32Array(sourcePosition.count);
+        let n=0;
+        for(const item of part.selected){
+          if((++n%4096)===0)yield;
+          weight[item.i]=item.weight;
+        }
+        const geometry=editableGeometry(source,sourcePosition);
+        geometry.setAttribute('elasticWeight',new THREE.BufferAttribute(weight,1));
+        const uniform={value:new THREE.Vector3()};
+        const originals=part.mesh.material;
+        const materials=Array.isArray(originals)?originals:[originals];
+        const copies=materials.map(mat=>addGpuElasticShader(mat,uniform));
+        part.oldMaterial=originals;
+        part.newMaterials=copies;
+        part.gpuUniform=uniform;
+        part.gpu=true;
+        part.workingGeometry=geometry;
+        part.mesh.geometry=geometry;
+        part.mesh.material=Array.isArray(originals)?copies:copies[0];
+        // Shadow depth can lag behind shader-only displacement; avoid
+        // casting a false static shadow while pulling, restore afterward.
+        part.oldCastShadow=part.mesh.castShadow;
+        part.mesh.castShadow=false;
+        part.mesh.frustumCulled=false;
+        yield;
+        continue;
+      }
       let original,working;
       if(sourcePosition.isInterleavedBufferAttribute){
         const packed=new Float32Array(sourcePosition.count*3);
@@ -762,6 +828,10 @@ export class ElasticPull {
     this.velocity.addScaledVector(_spring.copy(this.target).sub(this.delta),110*step);
     this.velocity.multiplyScalar(Math.exp(-16*step));
     this.delta.addScaledVector(this.velocity,step);
+    // The GPU path uses the same damped spring, without CPU vertex uploads.
+    for(const part of this.parts){
+      if(part.gpu)part.gpuUniform.value.copy(this.delta).applyMatrix3(part.invWorld3);
+    }
     if(!this.dragging&&this.delta.length()<this.brushRadius*.0004
        &&this.velocity.length()<this.brushRadius*.006){
       this.cleanup();return;
@@ -774,6 +844,7 @@ export class ElasticPull {
     let count=0;
     while(sweep.part<this.parts.length&&count<4096){
       const part=this.parts[sweep.part];
+      if(part.gpu){sweep.part++;sweep.item=0;continue;}
       const list=part.selected,arr=part.working.array,original=part.original;
       const local=part.deltaLocal||(part.deltaLocal=new THREE.Vector3());
       if(!part.skin)local.copy(sweep.delta).applyMatrix3(part.invWorld3);
@@ -809,6 +880,11 @@ export class ElasticPull {
     this.preparation=null;this.preparing=false;this.sweep=null;this.appliedDelta=null;
     this.hitReady=false;this.lastPointer=null;
     for(const p of this.parts){
+      if(p.gpu){
+        p.mesh.material=p.oldMaterial;
+        p.mesh.castShadow=p.oldCastShadow;
+        for(const material of p.newMaterials)material.dispose();
+      }
       if(p.workingGeometry!==p.originalGeometry){
         p.mesh.geometry=p.originalGeometry;
         p.workingGeometry.dispose();
