@@ -842,8 +842,10 @@ export class ElasticPull {
   }
   *prepare(model,hit){
     const radius=this.brushRadius,rSq=radius*radius;
-    const hitNormal=hit.face.normal.clone().transformDirection(
-      new THREE.Matrix4().extractRotation(hit.object.matrixWorld)).normalize();
+    // The inverse-transpose, not rotation extraction, is required under
+    // non-uniform model scale (common for imported FBX characters).
+    const hitNormal=hit.face.normal.clone().applyMatrix3(
+      new THREE.Matrix3().getNormalMatrix(hit.object.matrixWorld)).normalize();
     this.parts=[];
     const cached=this.lookupPatch(model,hit,radius);
     if(cached){
@@ -916,7 +918,10 @@ export class ElasticPull {
         test.copy(v).applyMatrix4(mesh.matrixWorld).sub(this.start);
         const dsq=test.lengthSq();
         if(dsq>=rSq||test.dot(hitNormal)<-radius*.45)continue;
-        if(normal){
+        if(normal&&isStaticSurface(mesh)){
+          // Bind-pose vertex normals do not follow animated bone rotation
+          // or morph targets. Filtering animated surface points against
+          // these stale normals produces false negatives.
           n.fromBufferAttribute(normal,i).applyMatrix3(normalMat).normalize();
           if(n.dot(hitNormal)<-.35)continue;
         }
