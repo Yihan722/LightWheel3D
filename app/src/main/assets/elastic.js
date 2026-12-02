@@ -431,6 +431,9 @@ export class ElasticPull {
     this.warmupFrames=0;
     this.hitReady=false;
     this.lastPointer=null;
+    this.pressPointer=null;
+    this.pendingReleased=false;
+    this.pendingHoldSeconds=0;
     this.pickTrianglesTested=0;
     this.wasDamping=controls?.enableDamping;
     for(const event of ['pointerdown','pointermove','pointerup','pointercancel']){
@@ -577,6 +580,12 @@ export class ElasticPull {
       }
       const inverse=mesh.matrixWorld.clone().invert();
       const ray=worldRay.clone().applyMatrix4(inverse);
+      // A cold hit on an already loaded model would otherwise scan all
+      // unindexed triangles over hundreds of frames. Continue idle indexing
+      // alongside the pending gesture, then use the completed hierarchy.
+      if(this.indexBuilder&&isIndexableSurface(mesh)){
+        while(this.indexBuilder&&!this.indexCache.get(geometry)?.complete)yield;
+      }
       const baseChunks=this.indexCache.get(geometry);
       const chunks=isIndexedSkin(mesh)?
         yield* this.skinnedPoseIndex(mesh,baseChunks):baseChunks;
@@ -694,7 +703,10 @@ export class ElasticPull {
     const ray=this.raycaster.ray.clone();
     this.dragging=true;this.pointerId=e.pointerId;
     this.hitReady=false;
+    this.pressPointer={clientX:e.clientX,clientY:e.clientY};
     this.lastPointer={clientX:e.clientX,clientY:e.clientY};
+    this.pendingReleased=false;
+    this.pendingHoldSeconds=0;
     this.target.set(0,0,0);this.delta.set(0,0,0);this.velocity.set(0,0,0);
     this.preparing=true;
     this.preparationFrames=0;
@@ -816,7 +828,7 @@ export class ElasticPull {
     const meshes=[];
     model.traverse(mesh=>{if(mesh.isMesh&&mesh.visible&&mesh.geometry?.attributes?.position)meshes.push(mesh);});
     for(const mesh of meshes){
-      if(!this.enabled||!this.dragging)return false;
+      if(!this.enabled||(!this.dragging&&!this.pendingReleased))return false;
       const source=mesh.geometry,position=source.getAttribute('position');
       // Bounding boxes can be expensive for large skinned meshes. Use cached
       // bounding spheres where available; skip full geometry bounds recomputation.
@@ -1012,9 +1024,9 @@ export class ElasticPull {
   }
   advancePreparation(budgetMs=3.5){
     if(!this.preparing||!this.preparation)return;
-    if(++this.preparationFrames===18){
-      this.notify('고밀도 표면을 나누어 계산하고 있습니다. 잡은 손가락을 유지하세요.',2200);
-    }
+    // No repeated toast requiring the finger to remain held. A completed
+    // swipe is retained while the async job finishes.
+    this.preparationFrames++;
     const start=performance.now();
     let count=0;
     try{
@@ -1039,6 +1051,13 @@ export class ElasticPull {
           }
           this.preparation=null;this.preparing=false;
           if(!result.value)this.cleanup();
+          else if(this.pendingReleased){
+            // A fast swipe was released while its high-density graph was
+            // being solved. Apply the saved displacement briefly, then spring
+            // back without requiring the user to hold a finger for seconds.
+            if(this.hitReady&&this.lastPointer)this.updateTarget(this.lastPointer);
+            this.pendingHoldSeconds=.26;
+          }
           return;
         }
         if(performance.now()-start>=budgetMs){
@@ -1064,21 +1083,31 @@ export class ElasticPull {
     if(!this.enabled)return;
     this.stopEvent(e);
     if(!this.dragging||e.pointerId!==this.pointerId)return;
-    try{this.canvas.releasePointerCapture?.(e.pointerId);}catch(_){}
+    this.lastPointer={clientX:e.clientX,clientY:e.clientY};
+    if(this.hitReady)this.updateTarget(this.lastPointer);
     this.release();
+    try{this.canvas.releasePointerCapture?.(e.pointerId);}catch(_){}
   }
   release(){
+    if(!this.dragging)return;
+    const start=this.pressPointer,last=this.lastPointer;
+    const swipe=!!(start&&last&&Math.hypot(last.clientX-start.clientX,
+      last.clientY-start.clientY)>=6);
     this.dragging=false;this.pointerId=null;
-    this.target.set(0,0,0);
     if(this.preparing){
-      // A short tap may finish before dense geometry preparation. Cancel the
-      // unneeded work instead of continuing expensive scanning off-screen.
-      this.abort();
+      if(!swipe){this.abort();return;}
+      this.pendingReleased=true;
+      // Keep the last pointer coordinate until the hit test finishes.
+      // Do not reset target or abandon the async computation.
+      return;
     }
+    this.target.set(0,0,0);
   }
   update(dt){
-    if(this.indexBuilder&&!this.isActive()&&++this.warmupFrames>1){
-      this.advanceIndex(.8);
+    // Keep warming the spatial index while a touch is preparing. Otherwise
+    // the first touch suspends the very acceleration structure it needs.
+    if(this.indexBuilder&&++this.warmupFrames>1){
+      this.advanceIndex(this.preparing?.9:.8);
     }
     if(this.preparing){
       this.advancePreparation(1.8);
@@ -1086,6 +1115,13 @@ export class ElasticPull {
     }
     if(!this.parts.length)return;
     const step=Math.max(.001,Math.min(.05,dt||.016));
+    if(this.pendingReleased){
+      this.pendingHoldSeconds-=step;
+      if(this.pendingHoldSeconds<=0){
+        this.pendingReleased=false;
+        this.target.set(0,0,0);
+      }
+    }
     this.velocity.addScaledVector(_spring.copy(this.target).sub(this.delta),110*step);
     this.velocity.multiplyScalar(Math.exp(-16*step));
     this.delta.addScaledVector(this.velocity,step);
@@ -1144,7 +1180,8 @@ export class ElasticPull {
       this.workerCanceled++;
     }
     this.preparation=null;this.preparing=false;this.sweep=null;this.appliedDelta=null;
-    this.hitReady=false;this.lastPointer=null;
+    this.hitReady=false;this.lastPointer=null;this.pressPointer=null;
+    this.pendingReleased=false;this.pendingHoldSeconds=0;
     for(const p of this.parts){
       if(p.gpu){
         p.mesh.material=p.oldMaterial;
