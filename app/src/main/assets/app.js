@@ -249,9 +249,9 @@ $('forceLit').onchange=()=>{
   if(currentId){toast('조명 적용 설정 변경: 모델을 다시 불러옵니다');openEntry(currentId);}
 };
 
-function fitCamera(){
+function fitCamera(precomputedBounds=null){
   if(!currentModel) {controls.target.set(0,0,0);camera.position.set(3,1.4,4);controls.update();return;}
-  const box=new THREE.Box3().setFromObject(currentModel);
+  const box=precomputedBounds || new THREE.Box3().setFromObject(currentModel);
   const center=box.getCenter(new THREE.Vector3());
   const size=box.getSize(new THREE.Vector3());
   radius=Math.max(size.length()*0.5,0.005);
@@ -380,7 +380,7 @@ async function parseModel(entry,buffer){
   throw new Error('지원하지 않는 형식: '+ext);
 }
 
-function updateInfo(entry,object,animations){
+function updateInfo(entry,object,animations,precomputedBounds=null){
   let meshCount=0,triangles=0,materialCount=0;
   object.traverse(o=>{
     if(!o.isMesh)return;
@@ -390,7 +390,7 @@ function updateInfo(entry,object,animations){
     if(g?.index)triangles+=Math.floor(g.index.count/3);
     else if(g?.getAttribute('position'))triangles+=Math.floor(g.getAttribute('position').count/3);
   });
-  const size=bounds.setFromObject(object).getSize(new THREE.Vector3());
+  const size=(precomputedBounds || bounds.setFromObject(object)).getSize(new THREE.Vector3());
   $('detail').innerHTML=`<b style="color:#d3f6fa">${escapeHtml(entry.name)}</b><br>`+
     `메시 ${meshCount.toLocaleString()}개 · 삼각형 ${triangles.toLocaleString()}개<br>`+
     `재질 ${materialCount.toLocaleString()}개 · 애니메이션 ${animations.length}개<br>`+
@@ -400,23 +400,37 @@ function updateInfo(entry,object,animations){
 }
 function escapeHtml(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 
-async function openEntry(id){
-  currentId=id;
-  await refreshLibrary(false);
-  const entry=models.find(m=>m.id===id);
+async function openEntry(id,{refreshPreview=false}={}){
+  const totalStart=performance.now();
+  // The recent-file list was already read at startup or on a file pick.
+  // Refreshing it again invokes synchronous SAF openFileDescriptor probes
+  // for *every* history item; this is particularly expensive on NAS/Drive.
+  let entry=models.find(m=>m.id===id);
+  if(!entry){
+    await refreshLibrary(false);
+    entry=models.find(m=>m.id===id);
+  }
   if(!entry)return;
   if(!entry.exists){
     alert(`저장된 파일 경로를 찾을 수 없습니다.\n\n${entry.name}\n${entry.path||entry.uri}\n\n목록의 '재연결'로 새 경로를 지정하세요.`);
     showTab('recent');return;
   }
+  currentId=id;
   $('modelTag').textContent=entry.name;
   toast(`${entry.name} 불러오는 중...`,4500);
   try{
     const result=await fetch(fileUrl(id),{cache:'no-store'});
     if(!result.ok)throw new Error('저장된 파일을 읽을 수 없습니다 (HTTP '+result.status+')');
     const arrayBuffer=await result.arrayBuffer();
+    const fetchedAt=performance.now();
     const parsed=await parseModel(entry,arrayBuffer);
-    if(!parsed.obj || new THREE.Box3().setFromObject(parsed.obj).isEmpty()) throw new Error('표시할 메시가 없는 모델입니다');
+    const parsedAt=performance.now();
+    // Compute expensive skinned/world bounds only once. The old load path
+    // called Box3.setFromObject 3x (validation, camera fit, info), plus
+    // another call a moment later for thumbnail framing.
+    if(!parsed.obj)throw new Error('표시할 메시가 없는 모델입니다');
+    const modelBox=new THREE.Box3().setFromObject(parsed.obj);
+    if(modelBox.isEmpty())throw new Error('표시할 메시가 없는 모델입니다');
     clearModel();
     currentModel=parsed.obj;
     forceLighting(currentModel);
@@ -425,10 +439,18 @@ async function openEntry(id){
       mixer=new THREE.AnimationMixer(currentModel);
       mixer.clipAction(parsed.animations[0]).play();
     }
-    fitCamera();
-    updateInfo(entry,currentModel,parsed.animations||[]);
-    cacheModelThumbnail(id, currentModel);
-    toast(`${entry.name} 로드 완료`);
+    fitCamera(modelBox);
+    updateInfo(entry,currentModel,parsed.animations||[],modelBox);
+    if(!entry.hasThumbnail||refreshPreview)cacheModelThumbnail(id,currentModel,modelBox);
+    const finishedAt=performance.now();
+    const readMs=Math.round(fetchedAt-totalStart);
+    const parseMs=Math.round(parsedAt-fetchedAt);
+    const setupMs=Math.round(finishedAt-parsedAt);
+    const totalMs=Math.round(finishedAt-totalStart);
+    $('detail').insertAdjacentHTML('beforeend',
+      `<br><span style="color:#8cb9c6">로드 ${totalMs}ms (파일 ${readMs} / 파싱 ${parseMs} / 장면 ${setupMs})</span>`);
+    console.info('[LightWheel3D] Load timings (ms)',{name:entry.name,totalMs,readMs,parseMs,setupMs});
+    toast(`${entry.name} 로드 완료 · ${totalMs}ms`);
   } catch(e){
     console.error(e);
     toast(`불러오기 실패: ${e.message}`,6500);
@@ -439,8 +461,8 @@ async function openEntry(id){
 // Create compact local previews of the 3D canvas, excluding all UI overlays.
 // Preview framing is independent of the phone screen and current zoom.
 // Fit the actual mesh bounds into a square with a small, consistent margin.
-function makeThumbnailCamera(model) {
-  const box = new THREE.Box3().setFromObject(model);
+function makeThumbnailCamera(model,precomputedBounds=null) {
+  const box=precomputedBounds || new THREE.Box3().setFromObject(model);
   if (box.isEmpty()) return null;
   const center = box.getCenter(new THREE.Vector3());
   const size = box.getSize(new THREE.Vector3());
@@ -480,14 +502,14 @@ function makeThumbnailCamera(model) {
   return cam;
 }
 
-function cacheModelThumbnail(id, expectedModel){
+function cacheModelThumbnail(id,expectedModel,precomputedBounds=null){
   if(thumbnailTimer)clearTimeout(thumbnailTimer);
   if(typeof Native?.saveThumbnail!=='function')return;
   // Give asynchronously loaded materials time to settle.
   thumbnailTimer=setTimeout(()=>{
     thumbnailTimer=null;
     if(currentId!==id||currentModel!==expectedModel||elastic.isActive())return;
-    const thumbCamera=makeThumbnailCamera(expectedModel);
+    const thumbCamera=makeThumbnailCamera(expectedModel,precomputedBounds);
     if(!thumbCamera)return;
 
     const side=256;
@@ -528,7 +550,7 @@ function cacheModelThumbnail(id, expectedModel){
       renderer.setScissorTest(scissorTest);
       target.dispose();
     }
-  },850);
+  },1600);
 }
 
 function showTab(name){
@@ -591,6 +613,15 @@ async function refreshLibrary(showMissingAlert=true){
       const b=document.createElement('button');b.className='btn '+extra;b.textContent=label;b.onclick=handler;actions.appendChild(b);
     }
     if(entry.exists)makeButton('바로 열기',()=>openEntry(entry.id),'primary');
+    if(entry.exists)makeButton('미리보기 갱신',()=>{
+      if(currentId===entry.id&&currentModel){
+        const modelBox=new THREE.Box3().setFromObject(currentModel);
+        cacheModelThumbnail(entry.id,currentModel,modelBox);
+        toast('미리보기를 다시 생성합니다.');
+      }else{
+        openEntry(entry.id,{refreshPreview:true});
+      }
+    });
     makeButton(entry.exists?'경로 변경':'재연결',()=>Native.relink(entry.id));
     makeButton('폴더',()=>Native.pickFolder(entry.id));
     makeButton('삭제',()=>{
