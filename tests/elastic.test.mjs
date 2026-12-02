@@ -68,6 +68,8 @@ assert.ok(cheek.tool.brushRadius<.5,
 assert.ok(cheek.tool.controlGroups>0,'the sparse surface needs valid controls');
 assert.equal(cheek.tool.controlCellSize,0,
   'sparse surfaces must remain unclustered rather than forced into coarse blobs');
+assert.ok(cheek.tool.parts.every(p=>!p.gpu),
+  'small deforming patches should use safe CPU fallback');
 releaseAndCheck(cheek);
 
 // Test B: two separately imported adjacent mesh objects, with an EXACT shared seam.
@@ -154,6 +156,29 @@ assert.ok(denseTool.controlGroups>0&&denseTool.controlGroups<=4096,
   'adaptive control-node count must remain within the fixed 4096 budget');
 assert.ok(denseTool.verticesPerControl>10,
   'dense geometry should share each control between many fine vertices');
+assert.ok(denseTool.parts.length>0 && denseTool.parts.some(p=>p.gpu),
+  'dense patches should be dispatched to GPU rather than rewriting full position buffers');
+const gpuPart=denseTool.parts.find(p=>p.gpu);
+assert.equal(gpuPart.mesh.geometry.getAttribute('position'),
+  gpuPart.originalGeometry.getAttribute('position'),
+  'GPU path must reuse original positions, without cloning them');
+assert.ok(gpuPart.mesh.geometry.getAttribute('elasticWeight').count===576*576,
+  'GPU weights must cover every vertex of the original mesh');
+assert.ok(gpuPart.mesh.geometry.getAttribute('elasticWeight').array.some(v=>v>0),
+  'GPU brush has nonzero weights for affected vertices');
+assert.equal(gpuPart.oldMaterial,dense.material,'original material must be retained');
+const shader={
+  uniforms:{},
+  vertexShader:'#include <common>\\n#include <begin_vertex>\\n#include <morphtarget_vertex>\\n#include <skinning_vertex>\\n#include <project_vertex>'
+    .replaceAll('\\n','\n')
+};
+gpuPart.newMaterials[0].onBeforeCompile(shader,{});
+assert.match(shader.vertexShader,/attribute float elasticWeight;/,
+  'shader must declare per-vertex weights');
+assert.match(shader.vertexShader,/transformed\\.xyz \\+= elasticWeight \\* uElasticDelta;/,
+  'shader must apply world drag after skinning');
+assert.equal(shader.uniforms.uElasticDelta,gpuPart.gpuUniform,
+  'shader material must share live drag uniform');
 denseTool.move(touchAt(center,44));
 for(let i=0;i<180;i++)denseTool.update(1/60);
 assert.ok(denseTool.delta.length()>0,'dense mesh patch must deform');
