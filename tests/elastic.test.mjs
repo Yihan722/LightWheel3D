@@ -163,4 +163,46 @@ assert.equal(dense.geometry.getAttribute('position').count,576*576,
   'dense geometry must be preserved');
 denseTool.setEnabled(false);
 
+// Test F: the former blocking Three.js recursive raycast must never be used.
+// Pointerdown should only run a tiny time-bounded slice of the picker.
+// In the background, a triangle-chunk index is built incrementally and reused.
+let oldRaycast=dense.raycast;
+dense.raycast=()=>{throw new Error('Blocking Mesh.raycast on pointerdown is forbidden');};
+const coldTool=new ElasticPull(canvas,camera,touchControls,()=>dense,()=>{});
+coldTool.setEnabled(true);
+const coldStart=performance.now();
+coldTool.press(touchAt(center));
+const coldPressMs=performance.now()-coldStart;
+assert.equal(coldTool.dragging,true);
+assert.ok(coldPressMs<250,'first pointerdown must not block a full 660K-triangle scan ('+coldPressMs+'ms)');
+for(let i=0;i<5000&&coldTool.preparing;i++)coldTool.update(1/60);
+assert.equal(coldTool.preparing,false,'progressive cold picker should finish');
+assert.ok(coldTool.pickTrianglesTested>0,'progressive picker must actually inspect triangles');
+coldTool.abort();coldTool.setEnabled(false);
+
+const indexedTool=new ElasticPull(canvas,camera,touchControls,()=>dense,()=>{});
+indexedTool.warmup(dense);
+let idleFrames=0;
+while(indexedTool.indexBuilder&&idleFrames<6000){
+  indexedTool.update(1/60);idleFrames++;
+}
+assert.equal(indexedTool.indexBuilder,null,'idle spatial index must eventually complete');
+const chunks=indexedTool.indexCache.get(dense.geometry);
+assert.ok(chunks&&chunks.complete&&chunks.covered===2*575*575,
+  'every original face must be covered by a retained AABB chunk');
+indexedTool.setEnabled(true);
+indexedTool.setRadius(.80);
+indexedTool.press(touchAt(center));
+for(let i=0;i<5000&&indexedTool.preparing;i++)indexedTool.update(1/60);
+assert.equal(indexedTool.preparing,false,'indexed picker and connected patch should prepare');
+assert.ok(indexedTool.affected>0);
+assert.ok(indexedTool.pickTrianglesTested<10000,
+  'indexed hit testing should inspect only nearby triangle chunks, not the full dense mesh');
+indexedTool.move(touchAt(center,40));
+for(let i=0;i<24;i++)indexedTool.update(1/60);
+assert.ok(indexedTool.delta.length()>0,'indexed picker must still allow actual deformation');
+indexedTool.abort();indexedTool.setEnabled(false);
+dense.raycast=oldRaycast;
+
+console.log('PASS: progressive cold ray picking ('+Math.round(coldPressMs)+'ms initial handler), '+chunks.chunks.length+' cached triangle groups, '+indexedTool.pickTrianglesTested+' triangles checked on indexed grab, '+idleFrames+' idle indexing frames');
 console.log('PASS: connected surface and seams, detached eye, rapid consecutive touches with orbit lock, >320K vertices and >45K affected vertices with <=4096 adaptive geodesic controls and bounded frame processing ('+frames+' preparation frames)');
