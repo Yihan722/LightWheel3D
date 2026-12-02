@@ -71,6 +71,38 @@ assert.equal(handlerTool.pickTrianglesTested,0,
 handlerTool.abort();handlerTool.setEnabled(false);
 handlerMesh.updateMatrixWorld=originalWorldUpdate;
 handlerMesh.getVertexPosition=originalVertexReader;
+// The original behaviour discarded every swipe released before a dense
+// surface was ready. A swipe must now finish asynchronously and visibly
+// deform, without asking the user to keep a finger held for seconds.
+const queuedMesh=new THREE.Mesh(
+  new THREE.SphereGeometry(1,48,36),new THREE.MeshStandardMaterial());
+queuedMesh.updateMatrixWorld(true);
+const queuedTool=new ElasticPull(canvas,camera,{},()=>queuedMesh,()=>{});
+queuedTool.setEnabled(true);
+const queuedClick=new THREE.Vector3(0,0,1);
+queuedTool.press(pointer(queuedClick));
+queuedTool.move(pointer(queuedClick,65));
+assert.equal(queuedTool.preparing,true);
+queuedTool.end(pointer(queuedClick,65));
+assert.equal(queuedTool.dragging,false);
+assert.equal(queuedTool.pendingReleased,true);
+assert.equal(queuedTool.isActive(),true,
+  'a swipe released while computing must not be discarded');
+let queuedFrames=0;
+while(queuedTool.preparing&&queuedFrames++<2000)queuedTool.update(1/60);
+assert.equal(queuedTool.preparing,false,'queued swipe should complete');
+assert.ok(queuedTool.affected>0,'a queued swipe should still select a surface');
+for(let i=0;i<8;i++)queuedTool.update(1/60);
+assert.ok(queuedTool.delta.length()>0,'released swipe must visibly deform when ready');
+for(let i=0;i<360&&queuedTool.isActive();i++)queuedTool.update(1/60);
+assert.equal(queuedTool.isActive(),false,'queued swipe must spring back to source');
+queuedTool.setEnabled(false);
+
+const quickTap=new ElasticPull(canvas,camera,{},()=>queuedMesh,()=>{});
+quickTap.setEnabled(true);quickTap.press(pointer(queuedClick));
+quickTap.end(pointer(queuedClick,0));
+assert.equal(quickTap.isActive(),false,'stationary tap must not queue costly work');
+quickTap.setEnabled(false);
 // Test A: connected sphere + a separate, spatially close eye/ornament.
 const sphere=new THREE.Mesh(new THREE.SphereGeometry(1,64,48),new THREE.MeshStandardMaterial());
 const eye=new THREE.Mesh(new THREE.SphereGeometry(.10,12,10),new THREE.MeshStandardMaterial());
