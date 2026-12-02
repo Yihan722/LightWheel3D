@@ -89,9 +89,9 @@ window.addEventListener('unhandledrejection',e=>{const n=document.getElementById
     <button class="btn" id="elasticToggle" aria-pressed="false" style="width:100%;font-size:11px">탄성 잡아당기기: 꺼짐</button>
     <div class="row"><label for="elasticRadius">당기는 범위</label><span class="num" id="elasticRadiusVal">38%</span></div>
     <input id="elasticRadius" type="range" min="10" max="65" step="1" value="38"/>
-    <div class="row"><label for="elasticStrength">탄성 변형 강도</label><span class="num" id="elasticStrengthVal">1.0×</span></div>
+    <div class="row"><label for="elasticStrength">당김 민감도</label><span class="num" id="elasticStrengthVal">1.0×</span></div>
     <input id="elasticStrength" type="range" min="25" max="200" step="5" value="100"/>
-    <p style="font-size:10px;color:#9eb0c0;line-height:1.5">켜짐: 누른 지점 주변을 넓은 덩어리로 잡아당깁니다. 가장자리만 부드럽게 늘어나며, 손을 놓으면 원래대로 돌아옵니다.</p>
+    <p style="font-size:10px;color:#9eb0c0;line-height:1.5">켜짐: 표면 주변을 넓게 잡아당겼다가 놓으면 복원됩니다. 표면이 접히지 않도록 최대 당김 거리는 제한됩니다.</p>
   </div>
   <div class="tabView" id="light">
     <div class="row"><label for="keyIntensity">직사광 강도</label><span class="num" id="keyIntensityVal">2.0</span></div>
