@@ -30,13 +30,13 @@ const pointer=(point,dx=0,dy=0)=> {
   };
 };
 function runPress(model,click,dragPx=50){
+  const original=new Map();
+  model.traverse(obj=>{if(obj.isMesh)original.set(obj,obj.geometry);});
   const tool=new ElasticPull(canvas,camera,{},()=>model,()=>{});
   tool.setEnabled(true);
   tool.press(pointer(click));
   assert.equal(tool.dragging,true,'surface press must engage');
   assert.ok(tool.affected>1,'selection must cover a neighborhood');
-  const original=new Map();
-  model.traverse(obj=>{if(obj.isMesh)original.set(obj,obj.geometry);});
   tool.move(pointer(click,dragPx,0));
   for(let i=0;i<24;i++) tool.update(1/60);
   assert.ok(tool.delta.length()>0,'drag must deform selected surface');
