@@ -51,13 +51,19 @@ controls.target.set(0,0,0);
 controls.update();
 
 const elastic = new ElasticPull(renderer.domElement,camera,controls,()=>currentModel,toast);
+elastic.setFastGrab($('elasticFast').checked);
+$('elasticFast').onchange=e=>{
+  elastic.setFastGrab(e.target.checked);
+  toast(e.target.checked?'빠른 잡기: 접촉한 메시만 국소적으로 변형합니다.':
+    '정밀 잡기: 연결된 메시 경계도 계산합니다.',2600);
+};
 const elasticToggle=$('elasticToggle');
 elasticToggle.onclick=()=>{
   elastic.setEnabled(!elastic.enabled);
   elasticToggle.textContent=elastic.enabled?'탄성 잡아당기기: 켜짐':'탄성 잡아당기기: 꺼짐';
   elasticToggle.setAttribute('aria-pressed',String(elastic.enabled));
   elasticToggle.classList.toggle('primary',elastic.enabled);
-  toast(elastic.enabled?'모델 표면을 한 손가락으로 잡아당기세요. 손을 놓으면 복원됩니다.':'일반 회전·이동 모드로 전환했습니다.',3200);
+  toast(elastic.enabled?'화면을 스와이프하여 잡아당기세요. 계산 전에 손을 떼도 스와이프가 반영됩니다.':'일반 회전·이동 모드로 전환했습니다.',3200);
 };
 $('elasticRadius').oninput=e=>{
   const v=Number(e.target.value);
