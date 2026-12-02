@@ -60,6 +60,11 @@ public final class MainActivity extends Activity {
     private String relinkingId;
     private String folderForId;
     private final Object historyLock = new Object();
+    // A SAF query can open a file descriptor over a remote DocumentsProvider.
+    // Cache these checks across UI refreshes; explicit refresh/onResume probes
+    // the true status again.
+    private final java.util.concurrent.ConcurrentHashMap<String, Boolean> readableCache =
+        new java.util.concurrent.ConcurrentHashMap<>();
     private boolean webReady = false;
 
     @Override public void onCreate(Bundle state) {
@@ -247,6 +252,7 @@ public final class MainActivity extends Activity {
                 if (entry != null && !id.equals(entry.optString("id"))) next.put(entry);
             }
             persistHistory(next);
+            readableCache.remove(id);
             File thumbnail = thumbnailFile(id);
             if (thumbnail != null && thumbnail.exists()) thumbnail.delete();
         }
@@ -374,6 +380,7 @@ public final class MainActivity extends Activity {
                 entry.put("openedAt", System.currentTimeMillis());
             } catch (JSONException ignored) {}
             putEntry(entry);
+            readableCache.put(id, true);
             relinkingId = null;
             sendJs("window.nativeModelChosen && window.nativeModelChosen(" + JSONObject.quote(id) + ")");
         } else if (req == REQUEST_FOLDER) {
@@ -538,27 +545,39 @@ public final class MainActivity extends Activity {
         return errorResponse(404, "Invalid resource");
     }
 
-    public final class NativeBridge {
-        @JavascriptInterface public String library() {
-            synchronized (historyLock) {
-                JSONArray saved = storedHistory();
-                JSONArray result = new JSONArray();
-                for (int i = saved.length() - 1; i >= 0; i--) {
-                    JSONObject entry = saved.optJSONObject(i);
-                    if (entry == null) continue;
-                    try {
-                        JSONObject copy = new JSONObject(entry.toString());
-                        copy.put("exists", readable(Uri.parse(entry.optString("uri"))));
-                        File preview = thumbnailFile(entry.optString("id", ""));
-                        boolean hasPreview = preview != null && preview.isFile() && preview.length() > 100;
-                        copy.put("hasThumbnail", hasPreview);
-                        if (hasPreview) copy.put("thumbnailVersion", preview.lastModified());
-                        result.put(copy);
-                    } catch (Exception ignored) {}
+    private String libraryData(boolean verifyFiles) {
+        // Snapshot the history under lock, then do remote SAF checks without
+        // locking other history operations for their entire duration.
+        JSONArray saved;
+        synchronized (historyLock) { saved = storedHistory(); }
+        JSONArray result = new JSONArray();
+        for (int i = saved.length() - 1; i >= 0; i--) {
+            JSONObject entry = saved.optJSONObject(i);
+            if (entry == null) continue;
+            try {
+                JSONObject copy = new JSONObject(entry.toString());
+                String id = entry.optString("id", "");
+                boolean exists;
+                if (verifyFiles) {
+                    exists = readable(Uri.parse(entry.optString("uri", "")));
+                    readableCache.put(id, exists);
+                } else {
+                    exists = readableCache.getOrDefault(id, true);
                 }
-                return result.toString();
-            }
+                copy.put("exists", exists);
+                File preview = thumbnailFile(id);
+                boolean hasPreview = preview != null && preview.isFile() && preview.length() > 100;
+                copy.put("hasThumbnail", hasPreview);
+                if (hasPreview) copy.put("thumbnailVersion", preview.lastModified());
+                result.put(copy);
+            } catch (Exception ignored) {}
         }
+        return result.toString();
+    }
+
+    public final class NativeBridge {
+        @JavascriptInterface public String library() { return libraryData(true); }
+        @JavascriptInterface public String libraryCached() { return libraryData(false); }
         @JavascriptInterface public void ready() { webReady = true; }
         @JavascriptInterface public void saveImage(String dataUrl) { writeScreenshot(dataUrl); }
         @JavascriptInterface public void saveThumbnail(String id, String jpegDataUrl) {
@@ -571,6 +590,6 @@ public final class MainActivity extends Activity {
             removeEntry(id);
             sendJs("window.refreshLibrary && window.refreshLibrary(false)");
         }
-        @JavascriptInterface public String version() { return "1.2"; }
+        @JavascriptInterface public String version() { return "1.10"; }
     }
 }
