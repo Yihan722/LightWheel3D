@@ -2,6 +2,7 @@
 // Influence is based on world-space proximity, spanning nearby mesh objects.
 // This is a visual inspection tool, not a soft-body physical simulation.
 import * as THREE from 'three';
+import { solveSurfaceGraph } from './elastic-solve.js';
 
 /**
  * Surface-space selection for the soft grab.
@@ -9,7 +10,7 @@ import * as THREE from 'three';
  * rather than through empty space, and bridge two different mesh objects
  * only across a genuinely shared, aligned boundary edge.
  */
-function* buildSurfacePatch(parts, hit, origin, radius){
+function* buildSurfacePatch(parts, hit, origin, radius, solve){
   const q=Math.max(1e-7,radius*0.001);
   const xyzKey=p=>[Math.round(p.x/q),Math.round(p.y/q),Math.round(p.z/q)].join(',');
   const nodes=[];
@@ -106,187 +107,55 @@ function* buildSurfacePatch(parts, hit, origin, radius){
       }
     }
   }
-  // Keep only the surface connected to the clicked triangle. Spatially
-  // overlapping eyes, teeth, clothing, and decorations remain independent.
+  // Transfer only the surface graph to the worker; original Three.js
+  // meshes, textures and attributes stay owned by the render thread.
   const startPart=parts.find(p=>p.mesh===hit.object);
   if(!startPart)return 0;
   const startIds=[hit.face.a,hit.face.b,hit.face.c]
     .map(i=>startPart.surfaceIds.get(i)).filter(i=>i!==undefined);
   if(!startIds.length)return 0;
-  const reachable=new Uint8Array(nodes.length);
-  const queue=[];
-  for(const id of new Set(startIds)){
-    if(!reachable[id]){reachable[id]=1;queue.push(id);}
-  }
-  for(let at=0;at<queue.length;at++){
-    if((at%2048)===0)yield;
-    for(const other of nodes[queue[at]].neighbors.keys()){
-      if(!reachable[other]){reachable[other]=1;queue.push(other);}
+  const positions=new Float64Array(nodes.length*3);
+  const partIds=new Int32Array(nodes.length);
+  const edgeFrom=[],edgeTo=[],edgeWeights=[];
+  for(let i=0;i<nodes.length;i++){
+    if((i%1024)===0)yield;
+    const node=nodes[i];
+    positions[i*3]=node.pos.x;
+    positions[i*3+1]=node.pos.y;
+    positions[i*3+2]=node.pos.z;
+    partIds[i]=node.part;
+    for(const [j,length] of node.neighbors){
+      if(j<=i)continue;
+      edgeFrom.push(i);edgeTo.push(j);edgeWeights.push(length);
     }
   }
-
-  // Adaptive surface-LOD: never let the geodesic solver exceed 4096
-  // controls, even if the imported skin has hundreds of thousands of vertices.
-  // Vertices remain intact. Increasing complexity means more real vertices
-  // share each control; interpolation below keeps the actual surface smooth.
-  const MAX_CONTROLS=4096;
-  const rawCount=queue.length;
-  let groups,rawToGroup,cellSize=0;
-  for(let level=0;level<20;level++){
-    cellSize=rawCount<=MAX_CONTROLS?0:
-      radius*Math.sqrt(Math.PI/MAX_CONTROLS)*1.10*Math.pow(1.55,level);
-    const parent=new Int32Array(nodes.length); parent.fill(-1);
-    const rank=new Uint8Array(nodes.length);
-    const bx=new Int32Array(nodes.length),by=new Int32Array(nodes.length),bz=new Int32Array(nodes.length);
-    const find=id=>{
-      while(parent[id]!==id){
-        parent[id]=parent[parent[id]];
-        id=parent[id];
-      }
-      return id;
-    };
-    const unite=(a,b)=>{
-      let x=find(a),y=find(b);
-      if(x===y)return;
-      if(rank[x]<rank[y]){const t=x;x=y;y=t;}
-      parent[y]=x;
-      if(rank[x]===rank[y])rank[x]++;
-    };
-    for(let i=0;i<queue.length;i++){
-      if((i%2048)===0)yield;
-      const id=queue[i],p=nodes[id].pos;
-      parent[id]=id;
-      if(cellSize){
-        bx[id]=Math.round((p.x-origin.x)/cellSize);
-        by[id]=Math.round((p.y-origin.y)/cellSize);
-        bz[id]=Math.round((p.z-origin.z)/cellSize);
-      }
-    }
-    if(cellSize){
-      for(let k=0;k<queue.length;k++){
-        if((k%1024)===0)yield;
-        const id=queue[k],node=nodes[id];
-        for(const [other,len] of node.neighbors){
-          if(other<=id||!reachable[other])continue;
-          const sameCell=bx[id]===bx[other]&&by[id]===by[other]&&bz[id]===bz[other];
-          if(!sameCell)continue;
-          // Only merge across actual triangle edges or verified zero-cost
-          // stitched mesh boundaries. Never merge by coordinates alone.
-          if(node.part===nodes[other].part||len===0)unite(id,other);
-        }
-      }
-    }
-    const rootIds=new Map();
-    groups=[];
-    rawToGroup=new Int32Array(nodes.length);rawToGroup.fill(-1);
-    for(let k=0;k<queue.length;k++){
-      if((k%2048)===0)yield;
-      const id=queue[k],root=find(id);
-      let g=rootIds.get(root);
-      if(g===undefined){
-        g=groups.length;
-        rootIds.set(root,g);
-        groups.push({pos:new THREE.Vector3(),count:0,neighbors:new Map(),distance:Infinity});
-      }
-      rawToGroup[id]=g;
-      groups[g].pos.add(nodes[id].pos);
-      groups[g].count++;
-    }
-    if(groups.length<=MAX_CONTROLS)break;
-  }
-  for(const g of groups)g.pos.divideScalar(g.count);
-  const groupLink=(a,b,cost)=>{
-    if(a===b)return;
-    const g=groups[a].neighbors,h=groups[b].neighbors;
-    if(cost<(g.get(b)??Infinity))g.set(b,cost);
-    if(cost<(h.get(a)??Infinity))h.set(a,cost);
+  const graph={
+    positions,parts:partIds,
+    edgeA:Int32Array.from(edgeFrom),edgeB:Int32Array.from(edgeTo),
+    edgeCost:Float64Array.from(edgeWeights),
+    startIds:Int32Array.from(new Set(startIds)),
+    origin:[origin.x,origin.y,origin.z],radius
   };
-  for(let k=0;k<queue.length;k++){
-    if((k%1024)===0)yield;
-    const id=queue[k],ga=rawToGroup[id];
-    for(const [other,len] of nodes[id].neighbors){
-      if(other<=id||!reachable[other])continue;
-      const gb=rawToGroup[other];
-      if(ga===gb)continue;
-      // Travel between coarse patch centroids; coincident stitched edges
-      // have zero cost, so both sides of a seam deform continuously.
-      const cost=len===0?0:groups[ga].pos.distanceTo(groups[gb].pos);
-      groupLink(ga,gb,cost);
-    }
-  }
-  // Dijkstra on the bounded control graph, not on all source vertices.
-  const heap=[];
-  const push=(id,dist)=>{
-    let i=heap.length;heap.push({id,dist});
-    while(i){const p=(i-1)>>1;if(heap[p].dist<=dist)break;heap[i]=heap[p];i=p;}
-    heap[i]={id,dist};
-  };
-  const pop=()=>{
-    const root=heap[0],last=heap.pop();
-    if(heap.length){
-      let i=0;
-      while(true){
-        const l=i*2+1,r=l+1;
-        if(l>=heap.length)break;
-        const child=r<heap.length&&heap[r].dist<heap[l].dist?r:l;
-        if(last.dist<=heap[child].dist)break;
-        heap[i]=heap[child];i=child;
-      }
-      heap[i]=last;
-    }
-    return root;
-  };
-  for(const rawId of new Set(startIds)){
-    const id=rawToGroup[rawId];
-    if(id<0)continue;
-    const d=nodes[rawId].pos.distanceTo(origin);
-    if(d<groups[id].distance){groups[id].distance=d;push(id,d);}
-  }
-  let heapSteps=0;
-  while(heap.length){
-    if((++heapSteps%512)===0)yield;
-    const top=pop(),g=groups[top.id];
-    if(top.dist>g.distance+1e-7)continue;
-    if(top.dist>radius)break;
-    for(const [other,len] of g.neighbors){
-      const d=top.dist+len;
-      if(d<radius&&d<groups[other].distance){
-        groups[other].distance=d;push(other,d);
-      }
-    }
-  }
+  const result=yield* solve(graph);
+  if(!result)return 0;
   let affected=0;
   for(const part of parts){
     const kept=[];
-    let count=0;
+    let checked=0;
     for(const item of part.selected){
-      if((++count%1024)===0)yield;
+      if((++checked%1024)===0)yield;
       const nodeId=part.surfaceIds.get(item.i);
-      const gid=nodeId===undefined?-1:rawToGroup[nodeId];
-      if(gid<0)continue;
-      const g=groups[gid];
-      if(!Number.isFinite(g.distance))continue;
-      // Project the fine vertex's position relative to its coarse control.
-      // A continuous correction removes flat/blocky boundaries without
-      // letting nearby but disconnected surfaces influence one another.
-      const radial=nodes[nodeId].pos.distanceTo(origin)-g.pos.distanceTo(origin);
-      const correction=cellSize?
-        THREE.MathUtils.clamp(radial,-cellSize*1.8,cellSize*1.8):0;
-      const d=Math.max(0,g.distance+correction)/radius;
-      if(d>=1)continue;
-      const t=THREE.MathUtils.clamp((d-.38)/.62,0,1);
-      const smooth=t*t*t*(t*(t*6-15)+10);
-      item.weight=1-smooth;
+      item.weight=nodeId===undefined?0:result.weights[nodeId];
       if(item.weight>.0001)kept.push(item);
     }
     part.selected=kept;
     affected+=kept.length;
     delete part.surfaceIds;
   }
-  parts.controlGroups=groups.length;
-  parts.controlCellSize=cellSize;
-  parts.rawControlNodes=rawCount;
-  parts.verticesPerControl=affected/Math.max(1,groups.length);
+  parts.controlGroups=result.controlGroups;
+  parts.controlCellSize=result.cellSize;
+  parts.rawControlNodes=result.rawCount;
+  parts.verticesPerControl=affected/Math.max(1,result.controlGroups);
 
   return affected;
 }
@@ -538,6 +407,7 @@ export class ElasticPull {
     this.poseIndexBuilds=0;
     this.patchCache=null;
     this.patchCacheHits=0;
+    this.workerJob=null;this.workerRuns=0;this.workerCanceled=0;this.workerCompleted=0;
     this.indexBuilder=null;
     this.warmupFrames=0;
     this.hitReady=false;
@@ -804,6 +674,55 @@ export class ElasticPull {
     try{this.canvas.setPointerCapture?.(e.pointerId);}catch(_){}
     this.advancePreparation(1.5);
   }
+  *solveGraph(graph){
+    if(typeof Worker!=='function')return solveSurfaceGraph(graph);
+    let worker;
+    try{
+      worker=new Worker(new URL('./elastic-worker.js',import.meta.url),{
+        type:'module',name:'LightWheel3D Elastic'
+      });
+    }catch(error){
+      console.warn('Elastic Worker unavailable:',error);
+      return solveSurfaceGraph(graph);
+    }
+    const job={worker,done:false,result:null,error:null};
+    this.workerRuns++;
+    this.workerJob=job;
+    worker.onmessage=e=>{
+      if(this.workerJob!==job)return;
+      if(e.data?.error)job.error=e.data.error;
+      else job.result=e.data?.result;
+      job.done=true;
+    };
+    worker.onerror=e=>{
+      if(this.workerJob!==job)return;
+      job.error=e.message||'Worker failed to load or execute';
+      job.done=true;
+    };
+    worker.onmessageerror=()=>{
+      if(this.workerJob!==job)return;
+      job.error='Worker response could not be decoded';
+      job.done=true;
+    };
+    try{
+      worker.postMessage({id:this.workerRuns,payload:graph},[
+        graph.positions.buffer,graph.parts.buffer,
+        graph.edgeA.buffer,graph.edgeB.buffer,graph.edgeCost.buffer,
+        graph.startIds.buffer
+      ]);
+    }catch(error){
+      worker.terminate();
+      this.workerJob=null;
+      throw new Error('표면 분석 데이터 전송 실패: '+error.message);
+    }
+    while(!job.done&&this.workerJob===job)yield;
+    if(this.workerJob!==job)return null;
+    this.workerJob=null;
+    worker.terminate();
+    if(job.error)throw new Error('표면 분석 Worker 실패: '+job.error);
+    this.workerCompleted++;
+    return job.result;
+  }
   lookupPatch(model,hit,radius){
     const cache=this.patchCache;
     if(!cache||cache.model!==model||cache.hitMesh!==hit.object)return null;
@@ -928,7 +847,8 @@ export class ElasticPull {
     }
     // Build adjacency from the candidate zone only, walking triangles in
     // chunks; the old 320,000-vertex and 45,000-selection hard stops are gone.
-    const connected=yield* buildSurfacePatch(this.parts,hit,this.start,radius);
+    const connected=yield* buildSurfacePatch(this.parts,hit,this.start,radius,
+      graph=>this.solveGraph(graph));
     this.controlGroups=this.parts.controlGroups||0;
     this.controlCellSize=this.parts.controlCellSize||0;
     this.rawControlNodes=this.parts.rawControlNodes||0;
@@ -1152,6 +1072,11 @@ export class ElasticPull {
     }
   }
   cleanup(){
+    if(this.workerJob){
+      this.workerJob.worker.terminate();
+      this.workerJob=null;
+      this.workerCanceled++;
+    }
     this.preparation=null;this.preparing=false;this.sweep=null;this.appliedDelta=null;
     this.hitReady=false;this.lastPointer=null;
     for(const p of this.parts){
