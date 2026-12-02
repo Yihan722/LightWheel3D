@@ -103,6 +103,36 @@ quickTap.setEnabled(true);quickTap.press(pointer(queuedClick));
 quickTap.end(pointer(queuedClick,0));
 assert.equal(quickTap.isActive(),false,'stationary tap must not queue costly work');
 quickTap.setEnabled(false);
+// Normal orbit viewing must never spend frame time building an elastic BVH.
+// BVH work starts only when the user explicitly enables elastic mode; it
+// pauses again when normal rotation is restored.
+const orbitMesh=new THREE.Mesh(new THREE.PlaneGeometry(2,2,120,120),
+  new THREE.MeshStandardMaterial({side:THREE.DoubleSide}));
+orbitMesh.updateMatrixWorld(true);
+const orbitControls={enabled:true,enableDamping:true,update(){}};
+const orbitTool=new ElasticPull(canvas,camera,orbitControls,()=>orbitMesh,()=>{});
+orbitTool.warmup(orbitMesh);
+for(let i=0;i<60;i++)orbitTool.update(1/60);
+assert.equal(orbitTool.indexCache.get(orbitMesh.geometry),undefined,
+  'normal orbit frames must not consume idle BVH indexing CPU');
+assert.ok(orbitTool.indexBuilder,'BVH generator remains available for later elastic mode');
+orbitTool.setEnabled(true);
+assert.equal(orbitControls.enabled,false,'elastic mode should lock orbit controls');
+for(let i=0;i<3;i++)orbitTool.update(1/60);
+assert.ok(orbitTool.indexCache.get(orbitMesh.geometry),
+  'enabling elastic mode should allow BVH index construction');
+const covered=orbitTool.indexCache.get(orbitMesh.geometry).covered;
+orbitTool.setEnabled(false);
+assert.equal(orbitControls.enabled,true,'ordinary orbit controls must be restored');
+for(let i=0;i<60;i++)orbitTool.update(1/60);
+assert.equal(orbitTool.indexCache.get(orbitMesh.geometry).covered,covered,
+  'BVH must pause immediately on returning to normal view mode');
+orbitTool.setEnabled(true);
+for(let i=0;i<5000&&orbitTool.indexBuilder;i++)orbitTool.update(1/60);
+assert.equal(orbitTool.indexBuilder,null,
+  'paused spatial-index construction must resume when elastic is reenabled');
+orbitTool.setEnabled(false);
+
 // Test A: connected sphere + a separate, spatially close eye/ornament.
 const sphere=new THREE.Mesh(new THREE.SphereGeometry(1,64,48),new THREE.MeshStandardMaterial());
 const eye=new THREE.Mesh(new THREE.SphereGeometry(.10,12,10),new THREE.MeshStandardMaterial());
@@ -314,6 +344,7 @@ coldTool.abort();coldTool.setEnabled(false);
 
 const indexedTool=new ElasticPull(canvas,camera,touchControls,()=>dense,()=>{});
 indexedTool.warmup(dense);
+indexedTool.setEnabled(true);
 let idleFrames=0;
 while(indexedTool.indexBuilder&&idleFrames<6000){
   indexedTool.update(1/60);idleFrames++;
@@ -361,6 +392,7 @@ rig.updateMatrixWorld(true);
 rig.skeleton.update();
 const rigTool=new ElasticPull(canvas,camera,touchControls,()=>rig,()=>{});
 rigTool.warmup(rig);
+rigTool.setEnabled(true);
 let rigWarmup=0;
 while(rigTool.indexBuilder&&rigWarmup++<1000)rigTool.update(1/60);
 assert.equal(rigTool.indexBuilder,null,'skinned mesh index must complete incrementally');
