@@ -65,6 +65,8 @@ assert.ok(cheek.tool.parts.every(p=>p.mesh===sphere),
   'unattached eye/ornament must not be selected merely by proximity');
 assert.ok(cheek.tool.brushRadius<.5,
   'view-scaled contact should remain local on a face');
+assert.ok(cheek.tool.controlGroups>0&&cheek.tool.controlGroups<=cheek.tool.affected,
+  'sparse surfaces must retain their meaningful detail instead of forced coarse blobs');
 releaseAndCheck(cheek);
 
 // Test B: two separately imported adjacent mesh objects, with an EXACT shared seam.
@@ -144,6 +146,10 @@ while(denseTool.preparing&&frames<5000){
 }
 assert.equal(denseTool.preparing,false,'dense preparation must finish');
 assert.ok(denseTool.affected>45000,'must support >45K affected vertices');
+assert.ok(denseTool.controlGroups>0&&denseTool.controlGroups<=4096,
+  'adaptive control-node count must remain within the fixed 4096 budget');
+assert.ok(denseTool.verticesPerControl>10,
+  'dense geometry should share each control between many fine vertices');
 denseTool.move(touchAt(center,44));
 for(let i=0;i<180;i++)denseTool.update(1/60);
 assert.ok(denseTool.delta.length()>0,'dense mesh patch must deform');
@@ -153,4 +159,4 @@ assert.equal(dense.geometry.getAttribute('position').count,576*576,
   'dense geometry must be preserved');
 denseTool.setEnabled(false);
 
-console.log('PASS: connected surface and seams, detached eye, rapid consecutive touches with orbit lock, >320K vertices and >45K affected vertices with bounded frame processing ('+frames+' preparation frames)');
+console.log('PASS: connected surface and seams, detached eye, rapid consecutive touches with orbit lock, >320K vertices and >45K affected vertices with <=4096 adaptive geodesic controls and bounded frame processing ('+frames+' preparation frames)');
