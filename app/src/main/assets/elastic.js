@@ -198,7 +198,7 @@ export class ElasticPull {
     this.enabled=!!value;
     if(!this.enabled && this.dragging) this.release();
   }
-  setRadius(value){this.radiusRatio=Math.max(.08,Math.min(.65,Number(value)||.38));}
+  setRadius(value){this.radiusRatio=Math.max(.08,Math.min(.80,Number(value)||.38));}
   setStrength(value){this.strength=Math.max(.25,Math.min(2,Number(value)||1));}
   isActive(){return this.dragging || this.parts.length>0;}
   stopEvent(e){e.preventDefault();e.stopImmediatePropagation();}
