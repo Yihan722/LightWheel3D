@@ -410,6 +410,7 @@ export class ElasticPull {
     this.enabled=false;this.dragging=false;this.pointerId=null;
     this.preparing=false;this.preparation=null;
     this.radiusRatio=.38;this.strength=1;
+    this.fastGrab=false;
     this.parts=[];this.delta=new THREE.Vector3();this.target=new THREE.Vector3();
     this.velocity=new THREE.Vector3();this.raycaster=new THREE.Raycaster();
     this.ndc=new THREE.Vector2();this.start=new THREE.Vector3();this.plane=new THREE.Plane();
@@ -677,6 +678,12 @@ export class ElasticPull {
     }
     if(!next)this.abort();
   }
+  setFastGrab(value){
+    const next=!!value;
+    if(this.fastGrab===next)return;
+    if(this.isActive())this.abort();
+    this.fastGrab=next;this.patchCache=null;
+  }
   setRadius(value){this.radiusRatio=Math.max(.08,Math.min(.80,Number(value)||.38));}
   setStrength(value){this.strength=Math.max(.25,Math.min(2,Number(value)||1));}
   isActive(){return this.dragging||this.preparing||this.parts.length>0;}
@@ -768,7 +775,8 @@ export class ElasticPull {
   }
   lookupPatch(model,hit,radius){
     const cache=this.patchCache;
-    if(!cache||cache.model!==model||cache.hitMesh!==hit.object)return null;
+    if(!cache||cache.model!==model||cache.hitMesh!==hit.object||
+       cache.fastGrab!==this.fastGrab)return null;
     if(Math.abs(cache.radius-radius)>radius*.02)return null;
     if(cache.origin.distanceToSquared(hit.point)>(radius*.025)**2)return null;
     if(cache.hitNormal.dot(hit.face.normal)<.99)return null;
@@ -796,6 +804,7 @@ export class ElasticPull {
     });
     if(dynamic){this.patchCache=null;return;}
     this.patchCache={model,origin:hit.point.clone(),radius,
+      fastGrab:this.fastGrab,
       hitMesh:hit.object,hitNormal:hit.face.normal.clone(),sceneState,
       affected:this.affected,controlGroups:this.controlGroups,
       controlCellSize:this.controlCellSize,rawControlNodes:this.rawControlNodes,
@@ -828,6 +837,10 @@ export class ElasticPull {
     const meshes=[];
     model.traverse(mesh=>{if(mesh.isMesh&&mesh.visible&&mesh.geometry?.attributes?.position)meshes.push(mesh);});
     for(const mesh of meshes){
+      // Fast mode only deforms the actually touched mesh. Unrelated nearby
+      // eyes, hair, clothing and accessories remain unchanged without any
+      // expensive inter-mesh seam or geodesic graph reconstruction.
+      if(this.fastGrab&&mesh!==hit.object)continue;
       if(!this.enabled||(!this.dragging&&!this.pendingReleased))return false;
       const source=mesh.geometry,position=source.getAttribute('position');
       // Bounding boxes can be expensive for large skinned meshes. Use cached
@@ -877,7 +890,13 @@ export class ElasticPull {
           n.fromBufferAttribute(normal,i).applyMatrix3(normalMat).normalize();
           if(n.dot(hitNormal)<-.35)continue;
         }
-        selected.push({i,weight:1});
+        let influence=1;
+        if(this.fastGrab){
+          const t=THREE.MathUtils.clamp((Math.sqrt(dsq)/radius-.38)/.62,0,1);
+          influence=1-t*t*t*(t*(t*6-15)+10);
+          if(influence<=.0001)continue;
+        }
+        selected.push({i,weight:influence});
       }
       if(!selected.length)continue;
       candidates+=selected.length;
@@ -892,24 +911,33 @@ export class ElasticPull {
     if(this.preparationTiming)
       this.preparationTiming.candidatesMs=performance.now()-this.preparationTiming.started-
         (this.preparationTiming.pickMs||0);
-    // Build adjacency from the candidate zone only, walking triangles in
-    // chunks; the old 320,000-vertex and 45,000-selection hard stops are gone.
-    const connected=yield* buildSurfacePatch(this.parts,hit,this.start,radius,
-      graph=>this.solveGraph(graph));
-    if(this.preparationTiming)
-      this.preparationTiming.graphMs=performance.now()-this.preparationTiming.started-
-        (this.preparationTiming.pickMs||0)-(this.preparationTiming.candidatesMs||0);
-    this.controlGroups=this.parts.controlGroups||0;
-    this.controlCellSize=this.parts.controlCellSize||0;
-    this.rawControlNodes=this.parts.rawControlNodes||0;
-    this.verticesPerControl=this.parts.verticesPerControl||0;
-    this.parts=this.parts.filter(part=>part.selected.length);
-    if(!connected){
-      this.notify('연결된 표면을 찾지 못했습니다. 모델을 확대하거나 접촉 범위를 넓혀보세요.');
-      return false;
+    if(this.fastGrab){
+      // The common interaction path does not reconstruct a surface graph at
+      // all: the selected mesh already has bounded, smooth brush weights.
+      this.affected=candidates;
+      this.controlGroups=0;this.controlCellSize=0;
+      this.rawControlNodes=0;this.verticesPerControl=0;
+      if(this.preparationTiming)this.preparationTiming.graphMs=0;
+      this.rememberPatch(model,hit,radius);
+    }else{
+      // Precision mode is available for stitched multi-mesh boundaries.
+      const connected=yield* buildSurfacePatch(this.parts,hit,this.start,radius,
+        graph=>this.solveGraph(graph));
+      if(this.preparationTiming)
+        this.preparationTiming.graphMs=performance.now()-this.preparationTiming.started-
+          (this.preparationTiming.pickMs||0)-(this.preparationTiming.candidatesMs||0);
+      this.controlGroups=this.parts.controlGroups||0;
+      this.controlCellSize=this.parts.controlCellSize||0;
+      this.rawControlNodes=this.parts.rawControlNodes||0;
+      this.verticesPerControl=this.parts.verticesPerControl||0;
+      this.parts=this.parts.filter(part=>part.selected.length);
+      if(!connected){
+        this.notify('연결된 표면을 찾지 못했습니다. 모델을 확대하거나 접촉 범위를 넓혀보세요.');
+        return false;
+      }
+      this.affected=connected;
+      this.rememberPatch(model,hit,radius);
     }
-    this.affected=connected;
-    this.rememberPatch(model,hit,radius);
     }
     for(const part of this.parts){
       const source=part.originalGeometry;
