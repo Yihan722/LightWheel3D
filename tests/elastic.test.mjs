@@ -194,6 +194,11 @@ assert.equal(dense.material,gpuPart.oldMaterial,
   'source material should be restored when the pull finishes');
 const gpuCache=denseTool.gpuMaterials.get(dense);
 assert.ok(gpuCache,'GPU geometry/materials should remain cached between grabs');
+assert.ok(gpuCache.attribute.updateRanges.length>0,
+  'GPU weight upload should declare bounded update ranges');
+assert.ok(gpuCache.attribute.updateRanges.every(r=>r.start>=0&&r.count>0
+  &&r.start+r.count<=576*576),
+  'all GPU update ranges must stay inside original vertex buffer');
 assert.equal(gpuCache.copies[0],firstShader,'same shader variant should be reused');
 assert.equal(gpuCache.geometry,gpuPart.workingGeometry,
   'GPU weight buffer should be retained without disposing shared position attributes');
@@ -231,6 +236,10 @@ assert.equal(indexedTool.indexBuilder,null,'idle spatial index must eventually c
 const chunks=indexedTool.indexCache.get(dense.geometry);
 assert.ok(chunks&&chunks.complete&&chunks.covered===2*575*575,
   'every original face must be covered by a retained AABB chunk');
+assert.ok(chunks.tree&&chunks.tree.box.isBox3,
+  'idle indexing must build the hierarchical chunk BVH');
+assert.ok(chunks.tree.children&&chunks.tree.children.length<=8,
+  'BVH fanout should be bounded for fast localized ray traversal');
 indexedTool.setEnabled(true);
 indexedTool.setRadius(.80);
 indexedTool.press(touchAt(center));
@@ -239,6 +248,8 @@ assert.equal(indexedTool.preparing,false,'indexed picker and connected patch sho
 assert.ok(indexedTool.affected>0);
 assert.ok(indexedTool.pickTrianglesTested<10000,
   'indexed hit testing should inspect only nearby triangle chunks, not the full dense mesh');
+assert.equal(indexedTool.indexCache.get(dense.geometry)?.tree,chunks.tree,
+  'spatial hierarchy should be retained across repeated touches');
 indexedTool.move(touchAt(center,40));
 for(let i=0;i<24;i++)indexedTool.update(1/60);
 assert.ok(indexedTool.delta.length()>0,'indexed picker must still allow actual deformation');
