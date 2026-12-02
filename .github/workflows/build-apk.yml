@@ -50,6 +50,11 @@ jobs:
           test -s .ci-signing/debug.keystore
       - name: Compile APK
         run: gradle --no-daemon --stacktrace :app:assembleDebug
+      - name: Check bundled JavaScript syntax and optimized load path
+        run: |
+          node --experimental-default-type=module --check app/src/main/assets/app.js
+          node --experimental-default-type=module --check app/src/main/assets/elastic.js
+          node --experimental-default-type=module tests/loading.test.mjs
       - name: Test 3D elastic deformation with real meshes
         run: node --experimental-default-type=module tests/elastic.test.mjs
       - name: Publish APK
