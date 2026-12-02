@@ -9,7 +9,7 @@ import * as THREE from 'three';
  * rather than through empty space, and bridge two different mesh objects
  * only across a genuinely shared, aligned boundary edge.
  */
-function buildSurfacePatch(parts, hit, origin, radius){
+function* buildSurfacePatch(parts, hit, origin, radius){
   const q=Math.max(1e-7,radius*0.001);
   const xyzKey=p=>[Math.round(p.x/q),Math.round(p.y/q),Math.round(p.z/q)].join(',');
   const nodes=[];
@@ -35,7 +35,9 @@ function buildSurfacePatch(parts, hit, origin, radius){
     const localWeld=new Map(),nodeByIndex=new Map();
     part.surfaceIds=nodeByIndex;
     const tmp=new THREE.Vector3();
+    let scannedVertices=0;
     for(const item of part.selected){
+      if((++scannedVertices % 1024)===0) yield;
       mesh.getVertexPosition(item.i,tmp);
       tmp.applyMatrix4(mesh.matrixWorld);
       const key=xyzKey(tmp);
@@ -50,6 +52,7 @@ function buildSurfacePatch(parts, hit, origin, radius){
     const faceCount=index?Math.floor(index.count/3):Math.floor(nVertices/3);
     totalTriangles+=faceCount;
     for(let f=0;f<faceCount;f++){
+      if((f % 2048)===0)yield;
       const a=index?index.getX(f*3):f*3;
       const b=index?index.getX(f*3+1):f*3+1;
       const c=index?index.getX(f*3+2):f*3+2;
@@ -79,7 +82,9 @@ function buildSurfacePatch(parts, hit, origin, radius){
       seamEdges.set(seamKey,list);
     }
   }
+  let seamCount=0;
   for(const group of seamEdges.values()){
+    if((++seamCount % 128)===0) yield;
     if(group.length<2)continue;
     for(let i=0;i<group.length;i++){
       for(let j=i+1;j<group.length;j++){
@@ -129,7 +134,9 @@ function buildSurfacePatch(parts, hit, origin, radius){
     const dist=nodes[id].pos.distanceTo(origin);
     if(dist<nodes[id].distance){nodes[id].distance=dist;push(id,dist);}
   }
+  let heapSteps=0;
   while(heap.length){
+    if((++heapSteps % 1024)===0)yield;
     const top=pop(),node=nodes[top.id];
     if(top.dist>node.distance+1e-7)continue;
     if(top.dist>radius)break;
@@ -142,16 +149,20 @@ function buildSurfacePatch(parts, hit, origin, radius){
   }
   let affected=0;
   for(const part of parts){
-    part.selected=part.selected.filter(item=>{
+    const kept=[];
+    let count=0;
+    for(const item of part.selected){
+      if((++count % 1024)===0)yield;
       const nodeId=part.surfaceIds.get(item.i);
       const d=nodeId===undefined?Infinity:nodes[nodeId].distance/radius;
-      if(d>=1)return false;
+      if(d>=1)continue;
       const t=Math.max(0,Math.min(1,(d-.38)/.62));
       const smooth=t*t*t*(t*(t*6-15)+10);
       item.weight=1-smooth;
-      return item.weight>.0001;
-    });
-    affected+=part.selected.length;
+      if(item.weight>.0001)kept.push(item);
+    }
+    part.selected=kept;
+    affected+=kept.length;
     delete part.surfaceIds;
   }
   return affected;
