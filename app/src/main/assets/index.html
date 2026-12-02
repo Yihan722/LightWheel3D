@@ -85,6 +85,13 @@ window.addEventListener('unhandledrejection',e=>{const n=document.getElementById
     <div class="btnrow"><button class="btn" id="panLeft">← 이동</button><button class="btn" id="panUp">↑ 이동</button><button class="btn" id="panDown">↓ 이동</button><button class="btn" id="panRight">→ 이동</button></div>
     <div class="divider"></div>
     <div class="btnrow"><button class="btn primary" id="chooseFile">＋ 모델 열기</button><button class="btn" id="snapshot">화면 저장</button></div>
+    <div class="divider"></div>
+    <button class="btn" id="elasticToggle" aria-pressed="false" style="width:100%;font-size:11px">탄성 잡아당기기: 꺼짐</button>
+    <div class="row"><label for="elasticRadius">당기는 범위</label><span class="num" id="elasticRadiusVal">28%</span></div>
+    <input id="elasticRadius" type="range" min="10" max="65" step="1" value="28"/>
+    <div class="row"><label for="elasticStrength">탄성 변형 강도</label><span class="num" id="elasticStrengthVal">1.0×</span></div>
+    <input id="elasticStrength" type="range" min="25" max="200" step="5" value="100"/>
+    <p style="font-size:10px;color:#9eb0c0;line-height:1.5">켜짐: 표면을 누르고 드래그하면 주변 면도 함께 휘어지며, 놓으면 원래대로 돌아옵니다. 끄면 일반 회전·이동입니다.</p>
   </div>
   <div class="tabView" id="light">
     <div class="row"><label for="keyIntensity">직사광 강도</label><span class="num" id="keyIntensityVal">2.0</span></div>
