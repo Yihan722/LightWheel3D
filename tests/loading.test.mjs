@@ -31,6 +31,21 @@ assert.match(activity,/@JavascriptInterface public String libraryCached\(\) \{ r
 assert.match(activity,/readableCache\.getOrDefault\(id, true\)/);
 assert.match(app,/Native\.libraryCached\(\)/);
 
+// Multiple asynchronous model opens must not let an earlier parse replace
+// the last selected model. Failed loads must leave the prior model intact.
+assert.match(open,/const sequence=\+\+latestOpenSequence/);
+assert.match(open,/pendingLoadController\?\.abort\(\)/);
+assert.match(open,/signal:controller\.signal/);
+assert.match(open,/if\(sequence!==latestOpenSequence\)/);
+assert.match(open,/disposeModelResources\(parsed\.obj\)/);
+assert.ok(open.indexOf('clearModel();')<open.indexOf('currentId=id;'),
+  'only a successful load should update the active model ID');
+assert.ok(open.indexOf('const parsed=await parseModel')<open.indexOf('clearModel();'),
+  'model should not be removed until its replacement parses successfully');
+assert.match(activity,/getPackageManager\(\)\.getPackageInfo\(getPackageName\(\), 0\)\.versionName/);
+assert.ok(!activity.includes('return "1.10";'),
+  'native version must not stay hardcoded to a long-obsolete release');
+
 // A pure camera orbit keeps OrbitControls.target unchanged. It must not
 // rebuild the 2048px directional shadow projection every damping frame.
 assert.match(app,/const lastLightTarget=controls\.target\.clone\(\)/);
