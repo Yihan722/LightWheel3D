@@ -1034,21 +1034,40 @@ export class ElasticPull {
         continue;
       }
       let original,working;
-      if(sourcePosition.isInterleavedBufferAttribute){
+      // Nonstandard materials cannot use the GPU brush shader. Copy the
+      // CPU position buffer in small slices, never through an all-at-once
+      // BufferAttribute.clone() or TypedArray.slice() on pointer contact.
+      const directFloat=sourcePosition.array instanceof Float32Array &&
+        !sourcePosition.isInterleavedBufferAttribute &&
+        sourcePosition.itemSize===3&&!sourcePosition.normalized;
+      if(directFloat){
+        original=sourcePosition.array;
+        const copied=new Float32Array(original.length);
+        for(let i=0;i<copied.length;i+=4096){
+          copied.set(original.subarray(i,Math.min(copied.length,i+4096)),i);
+          yield;
+        }
+        working=new THREE.BufferAttribute(copied,3);
+      }else{
         const packed=new Float32Array(sourcePosition.count*3);
         for(let i=0;i<sourcePosition.count;i++){
-          if((i%2048)===0)yield;
+          if((i%512)===0)yield;
           packed[i*3]=sourcePosition.getX(i);
           packed[i*3+1]=sourcePosition.getY(i);
           packed[i*3+2]=sourcePosition.getZ(i);
         }
         original=packed;
-        working=new THREE.BufferAttribute(packed.slice(),3);
-      }else{
-        original=sourcePosition.array;
-        working=sourcePosition.clone();
+        const copied=new Float32Array(packed.length);
+        for(let i=0;i<packed.length;i+=4096){
+          copied.set(packed.subarray(i,Math.min(packed.length,i+4096)),i);
+          yield;
+        }
+        working=new THREE.BufferAttribute(copied,3);
       }
-      const geometry=editableGeometry(source,working);
+      working.setUsage(THREE.DynamicDrawUsage);
+      // Full normal-attribute cloning is unnecessary for large CPU fallback:
+      // lighting uses the original approximate normals as on the GPU path.
+      const geometry=editableGeometry(source,working,sourcePosition.count<3000);
       part.workingGeometry=geometry;
       part.original=original;
       part.working=working;
