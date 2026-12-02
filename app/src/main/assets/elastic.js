@@ -380,6 +380,7 @@ export class ElasticPull {
     this.warmupFrames=0;
     this.hitReady=false;
     this.lastPointer=null;
+    this.pickTrianglesTested=0;
     this.wasDamping=controls?.enableDamping;
     for(const event of ['pointerdown','pointermove','pointerup','pointercancel']){
       const fn=event==='pointerdown'?this.press.bind(this):event==='pointermove'?this.move.bind(this):this.end.bind(this);
@@ -497,6 +498,7 @@ export class ElasticPull {
       }
       yield;
     }
+    this.pickTrianglesTested=tested;
     return best;
   }
   *pickAndPrepare(model,ray){
