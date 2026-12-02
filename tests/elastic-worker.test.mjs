@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
-import { solveSurfaceGraph } from '../app/src/main/assets/elastic-solve.js';
+import { solveSurfaceGraph, solveSurfaceGraphSteps } from '../app/src/main/assets/elastic-solve.js';
 
 function sample(){
   // Node 4 is spatially close to the clicked surface but disconnected.
@@ -15,6 +15,20 @@ function sample(){
   };
 }
 const expected=solveSurfaceGraph(sample());
+// When Web Workers are unavailable, the same solver must yield back to
+// requestAnimationFrame instead of processing the entire graph synchronously.
+const fallback=solveSurfaceGraphSteps(sample());
+assert.equal(fallback.next().done,false,
+  'main-thread fallback must yield before finishing even a small graph');
+let fallbackResult;
+for(let i=0;i<1000;i++){
+  const step=fallback.next();
+  if(step.done){fallbackResult=step.value;break;}
+}
+assert.ok(fallbackResult,'cooperative fallback should complete');
+assert.deepEqual(Array.from(fallbackResult.weights),Array.from(expected.weights),
+  'cooperative fallback must match dedicated Worker output');
+
 assert.equal(expected.weights[4],0,'detached surface must not receive any pull');
 assert.ok(expected.weights[0]>expected.weights[3],
   'contact centre must influence more than the outer boundary');
