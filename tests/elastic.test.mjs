@@ -147,7 +147,7 @@ assert.equal(hiddenTool.affected,0,'parent-hidden meshes must not be pickable');
 assert.equal(hiddenTool.hitReady,false);
 hiddenTool.setEnabled(false);
 
-const groupGeometry=new THREE.PlaneGeometry(2,2,1,1);
+const groupGeometry=new THREE.PlaneGeometry(2,2,12,12);
 groupGeometry.clearGroups();
 groupGeometry.addGroup(0,3,0);
 groupGeometry.addGroup(3,3,1);
