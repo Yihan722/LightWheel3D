@@ -193,6 +193,27 @@ layerTool.setEnabled(false);
 grouped.layers.set(0);
 groupGeometry.setDrawRange(0,Infinity);
 
+// A cold grab must not wait until unrelated large meshes finish
+// generating their spatial index. Partial BVH + progressive remainder is
+// safer for first-touch latency.
+const coldScene=new THREE.Group();
+const irrelevant=new THREE.Mesh(new THREE.PlaneGeometry(25,25,256,256),
+  new THREE.MeshStandardMaterial());
+irrelevant.position.set(500,500,500);
+irrelevant.geometry.computeBoundingSphere();
+const relevant=new THREE.Mesh(new THREE.SphereGeometry(1,14,12),
+  new THREE.MeshStandardMaterial());
+coldScene.add(irrelevant,relevant);
+coldScene.updateMatrixWorld(true);
+const earlyTool=new ElasticPull(canvas,camera,{},()=>coldScene,()=>{});
+earlyTool.warmup(coldScene);earlyTool.setEnabled(true);
+earlyTool.press(pointer(new THREE.Vector3(0,0,1)));
+for(let i=0;i<250&&!earlyTool.hitReady&&earlyTool.preparing;i++)
+  earlyTool.update(1/60);
+assert.equal(earlyTool.hitReady,true,'relevant small mesh must be picked before unrelated BVH completes');
+assert.ok(earlyTool.indexBuilder,'first hit must not await full unrelated index');
+earlyTool.abort();earlyTool.setEnabled(false);
+
 // Test A: connected sphere + a separate, spatially close eye/ornament.
 const sphere=new THREE.Mesh(new THREE.SphereGeometry(1,64,48),new THREE.MeshStandardMaterial());
 const eye=new THREE.Mesh(new THREE.SphereGeometry(.10,12,10),new THREE.MeshStandardMaterial());
