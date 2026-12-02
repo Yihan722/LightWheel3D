@@ -410,6 +410,10 @@ export class ElasticPull {
     this.ndc=new THREE.Vector2();this.start=new THREE.Vector3();this.plane=new THREE.Plane();
     this.brushRadius=1;this.affected=0;this.controlGroups=0;this.controlCellSize=0;this.rawControlNodes=0;this.verticesPerControl=0;this.sweep=null;this.sweeps=0;
     this.preparationFrames=0;
+    // Keep shader variants per mesh so repeated grabs do not recompile GPU
+    // programs. disposeModel() releases them when a model is removed.
+    this.gpuMaterials=new WeakMap();
+    this.activeModel=null;
     this.indexCache=new WeakMap();
     this.indexBuilder=null;
     this.warmupFrames=0;
@@ -425,7 +429,19 @@ export class ElasticPull {
       if(this.pointerId===e.pointerId)this.release();
     },true);
   }
+  disposeModel(model){
+    if(!model)return;
+    model.traverse(mesh=>{
+      const entry=this.gpuMaterials.get(mesh);
+      if(!entry)return;
+      for(const material of entry.copies)material.dispose();
+      this.gpuMaterials.delete(mesh);
+    });
+    if(this.activeModel===model)this.activeModel=null;
+  }
   warmup(model){
+    if(this.activeModel && this.activeModel!==model)this.disposeModel(this.activeModel);
+    this.activeModel=model;
     // Never put full triangle indexing on the load/open path.
     this.indexBuilder=this.buildIndex(model);
     this.warmupFrames=0;
@@ -708,13 +724,22 @@ export class ElasticPull {
         }
         const geometry=editableGeometry(source,sourcePosition);
         geometry.setAttribute('elasticWeight',new THREE.BufferAttribute(weight,1));
-        const uniform={value:new THREE.Vector3()};
         const originals=part.mesh.material;
         const materials=Array.isArray(originals)?originals:[originals];
-        const copies=materials.map(mat=>addGpuElasticShader(mat,uniform));
+        let cached=this.gpuMaterials.get(part.mesh);
+        if(!cached || cached.originals.length!==materials.length ||
+           !materials.every((material,i)=>cached.originals[i]===material)){
+          if(cached)for(const material of cached.copies)material.dispose();
+          const uniform={value:new THREE.Vector3()};
+          const copies=materials.map(mat=>addGpuElasticShader(mat,uniform));
+          cached={originals:materials.slice(),copies,uniform};
+          this.gpuMaterials.set(part.mesh,cached);
+        }
+        cached.uniform.value.set(0,0,0);
+        const copies=cached.copies;
         part.oldMaterial=originals;
         part.newMaterials=copies;
-        part.gpuUniform=uniform;
+        part.gpuUniform=cached.uniform;
         part.gpu=true;
         part.workingGeometry=geometry;
         part.mesh.geometry=geometry;
@@ -883,7 +908,8 @@ export class ElasticPull {
       if(p.gpu){
         p.mesh.material=p.oldMaterial;
         p.mesh.castShadow=p.oldCastShadow;
-        for(const material of p.newMaterials)material.dispose();
+        // Shader materials are cached per mesh for subsequent pulls.
+        // disposeModel() disposes the retained variants on model removal.
       }
       if(p.workingGeometry!==p.originalGeometry){
         p.mesh.geometry=p.originalGeometry;
