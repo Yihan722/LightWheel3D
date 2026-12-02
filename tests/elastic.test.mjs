@@ -71,6 +71,13 @@ assert.equal(cheek.tool.controlCellSize,0,
 assert.ok(cheek.tool.parts.every(p=>!p.gpu),
   'small deforming patches should use safe CPU fallback');
 releaseAndCheck(cheek);
+cheek.tool.press(pointer(grab));
+for(let i=0;i<1200&&cheek.tool.preparing;i++)cheek.tool.update(1/60);
+assert.equal(cheek.tool.preparing,false,'repeat hit should complete');
+assert.equal(cheek.tool.patchCacheHits,1,
+  'repeated static patch must reuse its geodesic influence weights');
+assert.ok(cheek.tool.affected>0);
+releaseAndCheck(cheek);
 
 // Test B: two separately imported adjacent mesh objects, with an EXACT shared seam.
 const left=new THREE.Mesh(new THREE.PlaneGeometry(1,2,10,20).toNonIndexed(),new THREE.MeshStandardMaterial());
