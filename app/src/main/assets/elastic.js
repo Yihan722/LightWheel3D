@@ -378,7 +378,9 @@ function* buildSkinnedPoseIndex(mesh,base){
     }
     // Missing or degenerate weights fall back to the whole-mesh scan:
     // never silently discard triangles because of an uncertain bound.
-    if(box.isEmpty())box.copy(chunk.box);
+    // Vertices with zero/invalid skin weights may remain at bind position.
+    // Including that box avoids false negatives on irregular imported rigs.
+    box.union(chunk.box);
     result.chunks.push({start:chunk.start,end:chunk.end,box});
     if((++k%8)===0)yield;
   }
@@ -632,16 +634,27 @@ export class ElasticPull {
     mesh.skeleton.update();
     const matrices=mesh.skeleton.boneMatrices;
     const previous=this.poseIndexCache.get(mesh);
+    const invBind=mesh.bindMatrixInverse.elements;
+    const bind=mesh.bindMatrix.elements;
     if(previous&&previous.base===base&&previous.matrices.length===matrices.length){
       let same=true;
       for(let i=0;i<matrices.length;i++){
         if(previous.matrices[i]!==matrices[i]){same=false;break;}
       }
+      if(same){
+        for(let i=0;i<16;i++){
+          if(previous.invBind[i]!==invBind[i]||previous.bind[i]!==bind[i]){
+            same=false;break;
+          }
+        }
+      }
       if(same)return previous.index;
     }
     const index=yield* buildSkinnedPoseIndex(mesh,base);
     this.poseIndexCache.set(mesh,{
-      base,matrices:new Float32Array(matrices),index
+      base,matrices:new Float32Array(matrices),
+      invBind:Float64Array.from(invBind),bind:Float64Array.from(bind),
+      index
     });
     this.poseIndexBuilds++;
     return index;
