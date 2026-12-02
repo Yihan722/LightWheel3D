@@ -189,30 +189,61 @@ function _averageSelectedNormal(part,idA,idB,nodes){
   return count?n.normalize():null;
 }
 
+// Re-use UVs, index and morph targets; duplicate only the data that changes.
+// This avoids duplicating every texture attribute of large imported models.
+function editableGeometry(source,position){
+  const geometry=new THREE.BufferGeometry();
+  if(source.index)geometry.setIndex(source.index);
+  for(const [key,attribute] of Object.entries(source.attributes)){
+    geometry.setAttribute(key,key==='position'?position:key==='normal'?attribute.clone():attribute);
+  }
+  geometry.morphAttributes=source.morphAttributes;
+  geometry.morphTargetsRelative=source.morphTargetsRelative;
+  geometry.drawRange.start=source.drawRange.start;
+  geometry.drawRange.count=source.drawRange.count;
+  for(const group of source.groups)geometry.addGroup(group.start,group.count,group.materialIndex);
+  if(source.boundingBox)geometry.boundingBox=source.boundingBox.clone();
+  if(source.boundingSphere)geometry.boundingSphere=source.boundingSphere.clone();
+  return geometry;
+}
+
 export class ElasticPull {
   constructor(canvas,camera,controls,getModel,notify){
     this.canvas=canvas;this.camera=camera;this.controls=controls;
     this.getModel=getModel;this.notify=notify;
     this.enabled=false;this.dragging=false;this.pointerId=null;
-    this.radiusRatio=0.38;this.strength=1;
+    this.preparing=false;this.preparation=null;
+    this.radiusRatio=.38;this.strength=1;
     this.parts=[];this.delta=new THREE.Vector3();this.target=new THREE.Vector3();
     this.velocity=new THREE.Vector3();this.raycaster=new THREE.Raycaster();
-    this.ndc=new THREE.Vector2();
-    this.start=new THREE.Vector3();this.plane=new THREE.Plane();
-    this.brushRadius=1;this.affected=0;
+    this.ndc=new THREE.Vector2();this.start=new THREE.Vector3();this.plane=new THREE.Plane();
+    this.brushRadius=1;this.affected=0;this.sweep=null;this.sweeps=0;
+    this.wasDamping=controls?.enableDamping;
     for(const event of ['pointerdown','pointermove','pointerup','pointercancel']){
       const fn=event==='pointerdown'?this.press.bind(this):event==='pointermove'?this.move.bind(this):this.end.bind(this);
-      canvas.addEventListener(event,fn,true); // Capture before OrbitControls.
+      canvas.addEventListener(event,fn,true);
     }
+    canvas.addEventListener('lostpointercapture',e=>{
+      if(this.pointerId===e.pointerId)this.release();
+    },true);
   }
   setEnabled(value){
-    this.enabled=!!value;
-    if(!this.enabled && this.dragging) this.release();
+    const next=!!value;
+    if(this.enabled===next)return;
+    this.enabled=next;
+    // A disabled OrbitControls instance cannot eat the first swipe after
+    // a previous elastic patch starts rebounding or while it is preparing.
+    if(this.controls){
+      this.controls.enabled=!next;
+      this.controls.enableDamping=next?false:this.wasDamping;
+      this.controls.update?.();
+    }
+    if(!next)this.abort();
   }
   setRadius(value){this.radiusRatio=Math.max(.08,Math.min(.80,Number(value)||.38));}
   setStrength(value){this.strength=Math.max(.25,Math.min(2,Number(value)||1));}
-  isActive(){return this.dragging || this.parts.length>0;}
-  stopEvent(e){e.preventDefault();e.stopImmediatePropagation();}
+  isActive(){return this.dragging||this.preparing||this.parts.length>0;}
+  stopEvent(e){e.preventDefault?.();e.stopImmediatePropagation?.();}
   pointerRay(e){
     const r=this.canvas.getBoundingClientRect();
     if(!r.width||!r.height)return null;
@@ -221,194 +252,250 @@ export class ElasticPull {
     return this.raycaster.ray;
   }
   press(e){
-    if(!this.enabled || !e.isPrimary || this.dragging || this.parts.length || e.button!==0)return;
+    if(!this.enabled)return;
+    this.stopEvent(e); // ALWAYS own canvas touches while elastic mode is active.
+    if(!e.isPrimary||e.button!==0||this.dragging)return;
+    // Repeated touch during spring-back starts the next pull immediately.
+    // No gap in which a canvas touch becomes an OrbitControls gesture.
+    if(this.preparing||this.parts.length)this.abort();
     const model=this.getModel();
-    if(!model || !this.pointerRay(e))return;
+    if(!model||!this.pointerRay(e))return;
     model.updateMatrixWorld(true);
     const hits=this.raycaster.intersectObject(model,true);
-    const hit=hits.find(h=>h.object?.isMesh && h.object.visible && h.face);
-    if(!hit)return; // Missed the model: keep ordinary orbit controls.
-    this.stopEvent(e);
-    // Finger-sized screen-space brush. Unlike whole-model percentages, its
-    // size stays local even when a full-body character is imported.
+    const hit=hits.find(h=>h.object?.isMesh&&h.object.visible&&h.face);
+    if(!hit)return;
     this.camera.getWorldDirection(_tmpDir);
     const depth=Math.max(.0001,hit.point.clone().sub(this.camera.position).dot(_tmpDir));
-    const screenH=Math.max(1,this.canvas.getBoundingClientRect().height);
+    const height=Math.max(1,this.canvas.getBoundingClientRect().height);
     const fov=this.camera.isPerspectiveCamera?THREE.MathUtils.degToRad(this.camera.fov):Math.PI/3;
-    const worldPerPx=this.camera.isOrthographicCamera?(this.camera.top-this.camera.bottom)/screenH:2*depth*Math.tan(fov/2)/screenH;
+    const worldPerPx=this.camera.isOrthographicCamera?(this.camera.top-this.camera.bottom)/height:2*depth*Math.tan(fov/2)/height;
     this.brushRadius=Math.max(worldPerPx*65*(this.radiusRatio/.38),1e-7);
     this.start.copy(hit.point);
-    // All dragging happens on a camera-facing plane through the surface hit.
-    this.camera.getWorldDirection(_tmpDir);
     this.plane.setFromNormalAndCoplanarPoint(_tmpDir,this.start);
+    this.dragging=true;this.pointerId=e.pointerId;
+    this.target.set(0,0,0);this.delta.set(0,0,0);this.velocity.set(0,0,0);
+    this.preparing=true;
+    this.preparation=this.prepare(model,hit);
+    try{this.canvas.setPointerCapture?.(e.pointerId);}catch(_){}
+    this.advancePreparation(1.5);
+  }
+  *prepare(model,hit){
+    const radius=this.brushRadius,rSq=radius*radius;
     const hitNormal=hit.face.normal.clone().transformDirection(
       new THREE.Matrix4().extractRotation(hit.object.matrixWorld)).normalize();
-    const radius=this.brushRadius, rSq=radius*radius;
-    let scanned=0, candidates=0;
     this.parts=[];
-
-    model.traverse(mesh=>{
-      if(!mesh.isMesh||!mesh.visible||!mesh.geometry?.attributes?.position)return;
-      const geo=mesh.geometry,pos=geo.getAttribute('position');
-      const meshBox=new THREE.Box3().setFromObject(mesh);
-      if(meshBox.distanceToPoint(this.start)>radius)return;
-      scanned+=pos.count;
-      if(scanned>320000)return;
+    let candidates=0;
+    const meshes=[];
+    model.traverse(mesh=>{if(mesh.isMesh&&mesh.visible&&mesh.geometry?.attributes?.position)meshes.push(mesh);});
+    for(const mesh of meshes){
+      if(!this.enabled||!this.dragging)return false;
+      const source=mesh.geometry,position=source.getAttribute('position');
+      // Bounding boxes can be expensive for large skinned meshes. Use cached
+      // bounding spheres where available; skip full geometry bounds recomputation.
+      if(source.boundingSphere){
+        const bs=source.boundingSphere.clone().applyMatrix4(mesh.matrixWorld);
+        if(bs.distanceToPoint(this.start)>radius)continue;
+      }
       const invWorld3=new THREE.Matrix3().setFromMatrix4(mesh.matrixWorld).invert();
-      const selected=[];
-      const normal=geo.getAttribute('normal');
+      const normal=source.getAttribute('normal');
       const normalMat=new THREE.Matrix3().getNormalMatrix(mesh.matrixWorld);
-      const test=new THREE.Vector3(), v=new THREE.Vector3(), n=new THREE.Vector3();
-      const skin=mesh.isSkinnedMesh && typeof mesh.applyBoneTransform==='function';
-      for(let i=0;i<pos.count;i++){
-        // getVertexPosition includes the current morph and skin pose if available.
+      const test=new THREE.Vector3(),v=new THREE.Vector3(),n=new THREE.Vector3();
+      const skin=mesh.isSkinnedMesh&&typeof mesh.applyBoneTransform==='function';
+      const selected=[];
+      for(let i=0;i<position.count;i++){
+        if((i%1024)===0)yield;
         mesh.getVertexPosition(i,v);
         test.copy(v).applyMatrix4(mesh.matrixWorld).sub(this.start);
         const dsq=test.lengthSq();
-        if(dsq>=rSq)continue;
-        if(test.dot(hitNormal)<-radius*.45)continue; // Don't pull through the back.
+        if(dsq>=rSq||test.dot(hitNormal)<-radius*.45)continue;
         if(normal){
           n.fromBufferAttribute(normal,i).applyMatrix3(normalMat).normalize();
           if(n.dot(hitNormal)<-.35)continue;
         }
-        const d=Math.sqrt(dsq)/radius;
-        // A rounded, broad contact patch instead of a pointed tent peak:
-        // the central 42% of the patch moves as a *coherent area*.
-        // Only its outer annulus is stretched; quintic smootherstep
-        // keeps both the contact/core and rim slopes continuous.
-        const contactRadius=0.42;
-        const edge=Math.max(0,Math.min(1,(d-contactRadius)/(1-contactRadius)));
-        const smooth=edge*edge*edge*(edge*(edge*6-15)+10);
-        const weight=1-smooth;
-        if(weight<.0001)continue;
-        selected.push({i,weight});
+        selected.push({i,weight:1});
       }
-      if(selected.length===0)return;
+      if(!selected.length)continue;
       candidates+=selected.length;
-      const originalGeometry=mesh.geometry;
-      const workingGeometry=originalGeometry.clone();
-      mesh.geometry=workingGeometry;
-      const original=workingGeometry.attributes.position.array.slice();
-      const working=workingGeometry.attributes.position;
-      const part={mesh,originalGeometry,workingGeometry,original,working,selected,
-        invWorld3,skin,oldFrustumCulled:mesh.frustumCulled};
-      // Precompute the inverse linear skinning map for each selected vertex
-      // so an on-screen displacement also works on multi-mesh rigged models.
-      if(skin){
-        const base=new THREE.Vector3(),p=new THREE.Vector3(),q=new THREE.Vector3();
-        const mx=new THREE.Matrix3();
-        const worldLinear=new THREE.Matrix3().setFromMatrix4(mesh.matrixWorld);
-        for(const item of selected){
-          base.fromBufferAttribute(working,item.i);
-          const a=mesh.applyBoneTransform(item.i,base.clone());
-          const bx=mesh.applyBoneTransform(item.i,base.clone().add(_axisX)).sub(a);
-          const by=mesh.applyBoneTransform(item.i,base.clone().add(_axisY)).sub(a);
-          const bz=mesh.applyBoneTransform(item.i,base.clone().add(_axisZ)).sub(a);
-          mx.set(bx.x,by.x,bz.x,bx.y,by.y,bz.y,bx.z,by.z,bz.z);
-          mx.premultiply(worldLinear);
-          if(Math.abs(mx.determinant())>1e-10)item.inverse=mx.clone().invert();
-          else item.inverse=invWorld3;
-        }
-      }
-      mesh.frustumCulled=false;
-      this.parts.push(part);
-    });
-    if(scanned>320000 || candidates>45000 || candidates===0){
-      this.cleanup();
-      this.notify(scanned>320000?'정점이 너무 많은 모델입니다. 탄성 변형을 건너뜁니다.':'변형할 표면 영역을 찾지 못했습니다. 확대하거나 당기는 범위를 넓혀보세요.');
-      return;
+      this.parts.push({mesh,originalGeometry:source,workingGeometry:source,
+        selected,invWorld3,skin,oldFrustumCulled:mesh.frustumCulled});
+      yield;
     }
-    const connected=buildSurfacePatch(this.parts,hit,this.start,this.brushRadius);
-    for(const part of [...this.parts]){
-      if(part.selected.length)continue;
-      part.mesh.geometry=part.originalGeometry;
-      part.mesh.frustumCulled=part.oldFrustumCulled;
-      part.workingGeometry.dispose();
+    if(!candidates){
+      this.notify('표면 정점을 찾지 못했습니다. 모델을 확대하거나 접촉 범위를 넓혀보세요.');
+      return false;
     }
+    // Build adjacency from the candidate zone only, walking triangles in
+    // chunks; the old 320,000-vertex and 45,000-selection hard stops are gone.
+    const connected=yield* buildSurfacePatch(this.parts,hit,this.start,radius);
     this.parts=this.parts.filter(part=>part.selected.length);
     if(!connected){
-      this.cleanup();
-      this.notify('인접한 표면을 찾지 못했습니다. 확대하거나 범위를 넓혀보세요.');
-      return;
+      this.notify('연결된 표면을 찾지 못했습니다. 모델을 확대하거나 접촉 범위를 넓혀보세요.');
+      return false;
     }
     this.affected=connected;
-    this.dragging=true;this.pointerId=e.pointerId;
-    this.target.set(0,0,0);this.delta.set(0,0,0);this.velocity.set(0,0,0);
-    try{this.canvas.setPointerCapture(e.pointerId);}catch(_){}
+    for(const part of this.parts){
+      const source=part.originalGeometry;
+      const sourcePosition=source.getAttribute('position');
+      let original,working;
+      if(sourcePosition.isInterleavedBufferAttribute){
+        const packed=new Float32Array(sourcePosition.count*3);
+        for(let i=0;i<sourcePosition.count;i++){
+          if((i%2048)===0)yield;
+          packed[i*3]=sourcePosition.getX(i);
+          packed[i*3+1]=sourcePosition.getY(i);
+          packed[i*3+2]=sourcePosition.getZ(i);
+        }
+        original=packed;
+        working=new THREE.BufferAttribute(packed.slice(),3);
+      }else{
+        original=sourcePosition.array;
+        working=sourcePosition.clone();
+      }
+      const geometry=editableGeometry(source,working);
+      part.workingGeometry=geometry;
+      part.original=original;
+      part.working=working;
+      part.mesh.geometry=geometry;
+      part.mesh.frustumCulled=false;
+      yield;
+      if(part.skin){
+        const base=new THREE.Vector3(),mx=new THREE.Matrix3();
+        const worldLinear=new THREE.Matrix3().setFromMatrix4(part.mesh.matrixWorld);
+        let k=0;
+        for(const item of part.selected){
+          if((++k%512)===0)yield;
+          base.fromBufferAttribute(working,item.i);
+          const a=part.mesh.applyBoneTransform(item.i,base.clone());
+          const bx=part.mesh.applyBoneTransform(item.i,base.clone().add(_axisX)).sub(a);
+          const by=part.mesh.applyBoneTransform(item.i,base.clone().add(_axisY)).sub(a);
+          const bz=part.mesh.applyBoneTransform(item.i,base.clone().add(_axisZ)).sub(a);
+          // Rows are the transformed x/y/z axes.
+          mx.set(bx.x,by.x,bz.x,bx.y,by.y,bz.y,bx.z,by.z,bz.z);
+          mx.premultiply(worldLinear);
+          item.inverse=Math.abs(mx.determinant())>1e-10?mx.clone().invert():part.invWorld3;
+        }
+      }
+    }
+    return true;
+  }
+  advancePreparation(budgetMs=3.5){
+    if(!this.preparing||!this.preparation)return;
+    const start=performance.now();
+    let count=0;
+    try{
+      while(this.preparation&&count++<128){
+        const result=this.preparation.next();
+        if(result.done){
+          this.preparation=null;this.preparing=false;
+          if(!result.value)this.cleanup();
+          return;
+        }
+        if(performance.now()-start>=budgetMs)return;
+      }
+    }catch(e){
+      console.error('Elastic preparation:',e);
+      this.notify('고밀도 표면 처리 오류: '+e.message);
+      this.abort();
+    }
   }
   move(e){
-    if(!this.dragging||e.pointerId!==this.pointerId)return;
+    if(!this.enabled)return;
     this.stopEvent(e);
+    if(!this.dragging||e.pointerId!==this.pointerId)return;
     const ray=this.pointerRay(e);
     if(!ray)return;
     const p=ray.intersectPlane(this.plane,new THREE.Vector3());
     if(!p)return;
-    // A smooth contact plateau still has a finite deformation gradient at its rim.
-    // With smootherstep over 58% of the radius, max |dw/dr| = 1.875/(.58R).
-    // Restrict tangential pull to 0.24R (gradient < 0.78), avoiding the
-    // triangle foldovers reproducible with the old 0.72R cap.
-    // Strength changes the response to the finger, not the safe travel limit.
     this.target.copy(p).sub(this.start).multiplyScalar(this.strength);
     const limit=this.brushRadius*.24;
     if(this.target.length()>limit)this.target.setLength(limit);
   }
   end(e){
-    if(!this.dragging||e.pointerId!==this.pointerId)return;
+    if(!this.enabled)return;
     this.stopEvent(e);
-    try{this.canvas.releasePointerCapture(e.pointerId);}catch(_){}
+    if(!this.dragging||e.pointerId!==this.pointerId)return;
+    try{this.canvas.releasePointerCapture?.(e.pointerId);}catch(_){}
     this.release();
   }
   release(){
-    this.dragging=false;this.pointerId=null;this.target.set(0,0,0);
+    this.dragging=false;this.pointerId=null;
+    this.target.set(0,0,0);
+    if(this.preparing){
+      // A short tap may finish before dense geometry preparation. Cancel the
+      // unneeded work instead of continuing expensive scanning off-screen.
+      this.abort();
+    }
   }
   update(dt){
+    if(this.preparing){
+      this.advancePreparation(3.5);
+      if(this.preparing)return;
+    }
     if(!this.parts.length)return;
     const step=Math.max(.001,Math.min(.05,dt||.016));
-    // Damped spring: a little inertia while dragging; release returns to zero.
     this.velocity.addScaledVector(_spring.copy(this.target).sub(this.delta),110*step);
     this.velocity.multiplyScalar(Math.exp(-16*step));
     this.delta.addScaledVector(this.velocity,step);
-    if(!this.dragging && this.delta.length()<this.brushRadius*.0004
-      && this.velocity.length()<this.brushRadius*.006){
+    if(!this.dragging&&this.delta.length()<this.brushRadius*.0004
+       &&this.velocity.length()<this.brushRadius*.006){
       this.cleanup();return;
     }
-    for(const part of this.parts){
-      const arr=part.working.array;
-      const original=part.original;
-      const local=part.deltaLocal||new THREE.Vector3();
-      part.deltaLocal=local;
-      if(!part.skin)local.copy(this.delta).applyMatrix3(part.invWorld3);
-      for(const item of part.selected){
-        const index=item.i*3, weight=item.weight;
-        if(part.skin)local.copy(this.delta).applyMatrix3(item.inverse);
+    if(!this.sweep)this.sweep={part:0,item:0,delta:this.delta.clone()};
+    const sweep=this.sweep,started=performance.now();
+    let count=0;
+    while(sweep.part<this.parts.length&&count<4096){
+      const part=this.parts[sweep.part];
+      const list=part.selected,arr=part.working.array,original=part.original;
+      const local=part.deltaLocal||(part.deltaLocal=new THREE.Vector3());
+      if(!part.skin)local.copy(sweep.delta).applyMatrix3(part.invWorld3);
+      while(sweep.item<list.length&&count<4096){
+        const item=list[sweep.item++],index=item.i*3,weight=item.weight;
+        if(part.skin)local.copy(sweep.delta).applyMatrix3(item.inverse);
         arr[index]=original[index]+local.x*weight;
         arr[index+1]=original[index+1]+local.y*weight;
         arr[index+2]=original[index+2]+local.z*weight;
+        count++;
+        if((count%512)===0 && performance.now()-started>=2.8)break;
       }
       part.working.needsUpdate=true;
-      // Recompute normals for indexed AND nonindexed surfaces: GLB/OBJ files
-      // frequently split vertices along UV/material seams.
-      if(part.workingGeometry.getAttribute('normal'))part.workingGeometry.computeVertexNormals();
-      part.workingGeometry.computeBoundingSphere();
+      if(sweep.item>=list.length){
+        // Smaller meshes update normals from actual triangles. For very large
+        // meshes, avoid blocking the UI with full-geometry normal scans.
+        if(part.workingGeometry.getAttribute('normal')&&part.working.count<30000
+           &&(this.sweeps%2)===0){
+          part.workingGeometry.computeVertexNormals();
+        }
+        sweep.part++;
+        sweep.item=0;
+      }
+      if(performance.now()-started>=2.8)break;
+    }
+    if(sweep.part>=this.parts.length){
+      this.sweep=null;
+      this.sweeps++;
     }
   }
   cleanup(){
+    this.preparation=null;this.preparing=false;this.sweep=null;
     for(const p of this.parts){
-      p.mesh.geometry=p.originalGeometry;
+      if(p.workingGeometry!==p.originalGeometry){
+        p.mesh.geometry=p.originalGeometry;
+        p.workingGeometry.dispose();
+      }
       p.mesh.frustumCulled=p.oldFrustumCulled;
-      p.workingGeometry.dispose();
     }
-    this.parts=[];this.affected=0;
+    this.parts=[];this.affected=0;this.sweeps=0;
     this.delta.set(0,0,0);this.target.set(0,0,0);this.velocity.set(0,0,0);
     this.dragging=false;this.pointerId=null;
   }
   abort(){
     if(this.pointerId!==null){
-      try{this.canvas.releasePointerCapture(this.pointerId);}catch(_){}
+      try{this.canvas.releasePointerCapture?.(this.pointerId);}catch(_){}
     }
     this.cleanup();
   }
 }
+
 const _tmpDir=new THREE.Vector3();
 const _spring=new THREE.Vector3();
 const _axisX=new THREE.Vector3(1,0,0);
