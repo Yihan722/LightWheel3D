@@ -261,5 +261,56 @@ assert.ok(indexedTool.delta.length()>0,'indexed picker must still allow actual d
 indexedTool.abort();indexedTool.setEnabled(false);
 dense.raycast=oldRaycast;
 
+// Test G: skinned mesh broadphase must follow the actual bone pose.
+// A static bind-pose BVH cannot be used once the skeleton moves.
+const rigGeometry=new THREE.PlaneGeometry(2,2,64,64);
+const rigCount=rigGeometry.attributes.position.count;
+const skinIDs=new Uint16Array(rigCount*4);
+const skinWeights=new Float32Array(rigCount*4);
+for(let v=0;v<rigCount;v++)skinWeights[v*4]=1;
+rigGeometry.setAttribute('skinIndex',new THREE.Uint16BufferAttribute(skinIDs,4));
+rigGeometry.setAttribute('skinWeight',new THREE.Float32BufferAttribute(skinWeights,4));
+const rigBone=new THREE.Bone();
+const rig=new THREE.SkinnedMesh(rigGeometry,
+  new THREE.MeshStandardMaterial({side:THREE.DoubleSide}));
+rig.add(rigBone);
+rig.bind(new THREE.Skeleton([rigBone]));
+rig.updateMatrixWorld(true);
+rig.skeleton.update();
+const rigTool=new ElasticPull(canvas,camera,touchControls,()=>rig,()=>{});
+rigTool.warmup(rig);
+let rigWarmup=0;
+while(rigTool.indexBuilder&&rigWarmup++<1000)rigTool.update(1/60);
+assert.equal(rigTool.indexBuilder,null,'skinned mesh index must complete incrementally');
+assert.ok(rigTool.indexCache.get(rig.geometry)?.withBones,
+  'indexed skin must retain per-chunk contributing bones');
+rigTool.setEnabled(true);
+rigTool.press(touchAt(center));
+for(let i=0;i<800 && rigTool.preparing;i++)rigTool.update(1/60);
+assert.equal(rigTool.preparing,false,'skinned mesh must be selectable');
+assert.ok(rigTool.affected>0,'bind-pose skin must have a pullable region');
+assert.equal(rigTool.poseIndexBuilds,1,'first pose must build one conservative index');
+rigTool.abort();
+rigTool.press(touchAt(center));
+for(let i=0;i<800 && rigTool.preparing;i++)rigTool.update(1/60);
+assert.ok(rigTool.affected>0);
+assert.equal(rigTool.poseIndexBuilds,1,
+  'second grab without a changed skeleton must reuse the same pose index');
+rigTool.abort();
+rigBone.position.x=.60;
+rig.updateMatrixWorld(true);
+rig.skeleton.update();
+const movedPoint=new THREE.Vector3(.60,0,0);
+rigTool.press(touchAt(movedPoint));
+for(let i=0;i<800 && rigTool.preparing;i++)rigTool.update(1/60);
+assert.equal(rigTool.preparing,false,'moved bone patch should remain selectable');
+assert.ok(rigTool.affected>0,'skinned pick must follow the moved bone geometry');
+assert.equal(rigTool.poseIndexBuilds,2,
+  'changed bone matrices must invalidate and rebuild pose bounds');
+assert.ok(rigTool.pickTrianglesTested<rigGeometry.index.count/3,
+  'bone-pose chunk bounds must skip triangles away from the hit');
+rigTool.abort();rigTool.setEnabled(false);
+console.log('PASS: skinned conservative chunk bounds, repeated pose cache, movement-sensitive reindexing ('+rigTool.poseIndexBuilds+' pose builds)');
+
 console.log('PASS: progressive cold ray picking ('+Math.round(coldPressMs)+'ms initial handler), '+chunks.chunks.length+' cached triangle groups, '+indexedTool.pickTrianglesTested+' triangles checked on indexed grab, '+idleFrames+' idle indexing frames');
 console.log('PASS: connected surfaces, separated eye, rapid touches, '+VERTICES+' vertices, '+denseTool.affected+' influenced, <=4096 adaptive controls ('+frames+' preparation frames; stress='+STRESS+')');
