@@ -192,8 +192,16 @@ denseTool.abort();
 assert.equal(denseTool.isActive(),false);
 assert.equal(dense.material,gpuPart.oldMaterial,
   'source material should be restored when the pull finishes');
+const gpuCache=denseTool.gpuMaterials.get(dense);
+assert.ok(gpuCache,'GPU geometry/materials should remain cached between grabs');
+assert.equal(gpuCache.copies[0],firstShader,'same shader variant should be reused');
+assert.equal(gpuCache.geometry,gpuPart.workingGeometry,
+  'GPU weight buffer should be retained without disposing shared position attributes');
 assert.equal(dense.geometry.getAttribute('position').count,576*576,
   'dense geometry must be preserved');
+denseTool.disposeModel(dense);
+assert.equal(denseTool.gpuMaterials.get(dense),undefined,
+  'GPU cache should be discarded when the original model is removed');
 denseTool.setEnabled(false);
 
 // Test F: the former blocking Three.js recursive raycast must never be used.
