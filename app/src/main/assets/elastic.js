@@ -415,6 +415,8 @@ export class ElasticPull {
     this.ndc=new THREE.Vector2();this.start=new THREE.Vector3();this.plane=new THREE.Plane();
     this.brushRadius=1;this.affected=0;this.controlGroups=0;this.controlCellSize=0;this.rawControlNodes=0;this.verticesPerControl=0;this.sweep=null;this.sweeps=0;
     this.preparationFrames=0;
+    this.preparationTiming=null;this.lastPreparationTiming=null;
+    this.maxPreparationSliceMs=0;
     // Keep shader variants per mesh so repeated grabs do not recompile GPU
     // programs. disposeModel() releases them when a model is removed.
     this.gpuMaterials=new WeakMap();
@@ -621,6 +623,8 @@ export class ElasticPull {
   }
   *pickAndPrepare(model,ray){
     const hit=yield* this.pickSurface(model,ray);
+    if(this.preparationTiming)
+      this.preparationTiming.pickMs=performance.now()-this.preparationTiming.started;
     if(!hit){
       this.notify('표면을 찾지 못했습니다. 모델을 터치해 주세요.');
       return false;
@@ -694,6 +698,8 @@ export class ElasticPull {
     this.target.set(0,0,0);this.delta.set(0,0,0);this.velocity.set(0,0,0);
     this.preparing=true;
     this.preparationFrames=0;
+    this.maxPreparationSliceMs=0;
+    this.preparationTiming={started:performance.now()};
     this.preparation=this.pickAndPrepare(model,ray);
     try{this.canvas.setPointerCapture?.(e.pointerId);}catch(_){}
     // Do not execute even one geometry scan from pointerdown itself.
@@ -871,10 +877,16 @@ export class ElasticPull {
       this.notify('표면 정점을 찾지 못했습니다. 모델을 확대하거나 접촉 범위를 넓혀보세요.');
       return false;
     }
+    if(this.preparationTiming)
+      this.preparationTiming.candidatesMs=performance.now()-this.preparationTiming.started-
+        (this.preparationTiming.pickMs||0);
     // Build adjacency from the candidate zone only, walking triangles in
     // chunks; the old 320,000-vertex and 45,000-selection hard stops are gone.
     const connected=yield* buildSurfacePatch(this.parts,hit,this.start,radius,
       graph=>this.solveGraph(graph));
+    if(this.preparationTiming)
+      this.preparationTiming.graphMs=performance.now()-this.preparationTiming.started-
+        (this.preparationTiming.pickMs||0)-(this.preparationTiming.candidatesMs||0);
     this.controlGroups=this.parts.controlGroups||0;
     this.controlCellSize=this.parts.controlCellSize||0;
     this.rawControlNodes=this.parts.rawControlNodes||0;
@@ -991,6 +1003,11 @@ export class ElasticPull {
         }
       }
     }
+    if(this.preparationTiming){
+      this.preparationTiming.meshReadyMs=performance.now()-this.preparationTiming.started-
+        (this.preparationTiming.pickMs||0)-(this.preparationTiming.candidatesMs||0)-
+        (this.preparationTiming.graphMs||0);
+    }
     return true;
   }
   advancePreparation(budgetMs=3.5){
@@ -1004,12 +1021,32 @@ export class ElasticPull {
       while(this.preparation&&count++<128){
         const result=this.preparation.next();
         if(result.done){
+          const cost=performance.now()-start;
+          this.maxPreparationSliceMs=Math.max(this.maxPreparationSliceMs,cost);
+          if(this.preparationTiming){
+            const t=this.preparationTiming;
+            this.lastPreparationTiming={
+              totalMs:Math.round(performance.now()-t.started),
+              pickMs:Math.round(t.pickMs||0),
+              scanMs:Math.round(t.candidatesMs||0),
+              graphMs:Math.round(t.graphMs||0),
+              meshMs:Math.round(t.meshReadyMs||0),
+              frames:this.preparationFrames,
+              maxSliceMs:Math.round(this.maxPreparationSliceMs*10)/10
+            };
+            if(this.lastPreparationTiming.totalMs>400)
+              console.info('[LightWheel3D] First grab stages (ms)',this.lastPreparationTiming);
+          }
           this.preparation=null;this.preparing=false;
           if(!result.value)this.cleanup();
           return;
         }
-        if(performance.now()-start>=budgetMs)return;
+        if(performance.now()-start>=budgetMs){
+          this.maxPreparationSliceMs=Math.max(this.maxPreparationSliceMs,performance.now()-start);
+          return;
+        }
       }
+      this.maxPreparationSliceMs=Math.max(this.maxPreparationSliceMs,performance.now()-start);
     }catch(e){
       console.error('Elastic preparation:',e);
       this.notify('고밀도 표면 처리 오류: '+e.message);
