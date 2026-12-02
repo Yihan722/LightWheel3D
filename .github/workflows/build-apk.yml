@@ -3,6 +3,12 @@ name: Build LightWheel3D APK
 on:
   push:
   workflow_dispatch:
+    inputs:
+      stress:
+        description: 'Run the optional 331K-vertex elastic deformation stress suite'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -56,6 +62,8 @@ jobs:
           node --experimental-default-type=module --check app/src/main/assets/elastic.js
           node --experimental-default-type=module tests/loading.test.mjs
       - name: Test 3D elastic deformation with real meshes
+        env:
+          ELASTIC_STRESS: ${{ inputs.stress && '1' || '0' }}
         run: node --experimental-default-type=module tests/elastic.test.mjs
       - name: Publish APK
         uses: actions/upload-artifact@v4
