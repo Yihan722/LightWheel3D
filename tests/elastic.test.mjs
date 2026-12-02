@@ -406,6 +406,43 @@ assert.equal(denseTool.gpuMaterials.get(dense),undefined,
   'GPU cache should be discarded when the original model is removed');
 denseTool.setEnabled(false);
 
+// Dense ShaderMaterial cannot use the standard GPU shader injection.
+// Its CPU fallback must copy positions incrementally without mutating source
+// buffers, and must avoid cloning the entire normal buffer on contact.
+const cpuFallbackGeometry=new THREE.PlaneGeometry(2,2,127,127);
+const cpuSourcePositions=cpuFallbackGeometry.getAttribute('position');
+const cpuNormals=cpuFallbackGeometry.getAttribute('normal');
+const cpuBaseline=cpuSourcePositions.array.slice();
+const cpuFallbackMesh=new THREE.Mesh(cpuFallbackGeometry,new THREE.ShaderMaterial({
+  side:THREE.DoubleSide,
+  vertexShader:'void main(){gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
+  fragmentShader:'void main(){gl_FragColor=vec4(1.0);}'
+}));
+cpuFallbackMesh.updateMatrixWorld(true);
+const cpuFallbackTool=new ElasticPull(canvas,camera,{},()=>cpuFallbackMesh,()=>{});
+cpuFallbackTool.setFastGrab(true);cpuFallbackTool.setEnabled(true);
+cpuFallbackTool.press(touchAt(new THREE.Vector3(0,0,0)));
+let cpuFallbackFrames=0;
+while(cpuFallbackTool.preparing&&cpuFallbackFrames++<3000)
+  cpuFallbackTool.update(1/60);
+assert.equal(cpuFallbackTool.preparing,false,'CPU fallback should complete within bounded work');
+assert.ok(cpuFallbackTool.parts.length&&cpuFallbackTool.parts.every(p=>!p.gpu),
+  'custom shader materials must not be replaced by a standard GPU variant');
+const cpuPart=cpuFallbackTool.parts[0];
+assert.equal(cpuPart.working.usage,THREE.DynamicDrawUsage,
+  'editable CPU buffer should use dynamic GPU upload usage');
+assert.notEqual(cpuPart.working.array,cpuSourcePositions.array,
+  'CPU fallback should use an independent working position buffer');
+assert.equal(cpuPart.workingGeometry.getAttribute('normal'),cpuNormals,
+  'large CPU fallback should share untouched normals instead of cloning them');
+cpuFallbackTool.move(touchAt(new THREE.Vector3(0,0,0),35));
+for(let i=0;i<30;i++)cpuFallbackTool.update(1/60);
+assert.deepEqual(cpuSourcePositions.array,cpuBaseline,
+  'CPU editing must never modify the source geometry');
+cpuFallbackTool.abort();cpuFallbackTool.setEnabled(false);
+assert.equal(cpuFallbackMesh.geometry,cpuFallbackGeometry,
+  'CPU fallback must restore original source geometry exactly');
+
 // Test F: the former blocking Three.js recursive raycast must never be used.
 // Pointerdown should only run a tiny time-bounded slice of the picker.
 // In the background, a triangle-chunk index is built incrementally and reused.
@@ -566,4 +603,4 @@ console.log('PASS: browser Worker graph dispatch and cancellation of stale touch
 console.log('PASS: skinned conservative chunk bounds, repeated pose cache, movement-sensitive reindexing ('+rigTool.poseIndexBuilds+' pose builds)');
 
 console.log('PASS: progressive cold ray picking ('+Math.round(coldPressMs)+'ms initial handler), '+chunks.chunks.length+' cached triangle groups, '+indexedTool.pickTrianglesTested+' triangles checked on indexed grab, '+idleFrames+' idle indexing frames');
-console.log('PASS: connected surfaces, separated eye, rapid touches, '+VERTICES+' vertices, '+denseTool.affected+' influenced, <=4096 adaptive controls ('+frames+' preparation frames; stress='+STRESS+')');
+console.log('PASS: connected surfaces, separated eye, rapid touches, '+VERTICES+' vertices, GPU/CPU fallback checks, <=4096 adaptive controls ('+frames+' preparation frames; stress='+STRESS+')');
