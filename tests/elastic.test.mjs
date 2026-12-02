@@ -317,6 +317,47 @@ assert.equal(rigTool.poseIndexBuilds,2,
 assert.ok(rigTool.pickTrianglesTested<rigGeometry.index.count/3,
   'bone-pose chunk bounds must skip triangles away from the hit');
 rigTool.abort();rigTool.setEnabled(false);
+// Test H: the main-thread generator actually hands graph work to a Worker,
+// and aborting during a pending Worker operation must terminate it.
+const workerState={created:0,terminated:0,posted:0};
+class BlockingMockWorker {
+  constructor(url,options){
+    assert.match(String(url),/elastic-worker\.js$/);
+    assert.equal(options.type,'module');
+    workerState.created++;
+  }
+  postMessage(data,transfers){
+    workerState.posted++;
+    assert.ok(data.payload.positions instanceof Float64Array);
+    assert.equal(transfers.length,6,'all graph arrays should be transferred');
+  }
+  terminate(){workerState.terminated++;}
+}
+const previousWorker=globalThis.Worker;
+globalThis.Worker=BlockingMockWorker;
+try{
+  const pendingTool=new ElasticPull(canvas,camera,touchControls,()=>sphere,()=>{});
+  pendingTool.setEnabled(true);
+  const waitingPoint=new THREE.Vector3(0,0,1);
+  pendingTool.press(pointer(waitingPoint));
+  for(let i=0;i<1800 && !pendingTool.workerJob && pendingTool.preparing;i++){
+    pendingTool.update(1/60);
+  }
+  assert.ok(pendingTool.workerJob,'worker graph solving must be reached');
+  assert.equal(pendingTool.workerRuns,1);
+  pendingTool.abort();
+  assert.equal(workerState.created,1);
+  assert.equal(workerState.posted,1);
+  assert.equal(workerState.terminated,1,'aborted worker must be terminated');
+  assert.equal(pendingTool.workerCanceled,1);
+  assert.equal(pendingTool.isActive(),false);
+  pendingTool.setEnabled(false);
+}finally{
+  if(previousWorker===undefined)delete globalThis.Worker;
+  else globalThis.Worker=previousWorker;
+}
+console.log('PASS: browser Worker graph dispatch and cancellation of stale touch work');
+
 console.log('PASS: skinned conservative chunk bounds, repeated pose cache, movement-sensitive reindexing ('+rigTool.poseIndexBuilds+' pose builds)');
 
 console.log('PASS: progressive cold ray picking ('+Math.round(coldPressMs)+'ms initial handler), '+chunks.chunks.length+' cached triangle groups, '+indexedTool.pickTrianglesTested+' triangles checked on indexed grab, '+idleFrames+' idle indexing frames');
