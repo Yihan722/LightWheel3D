@@ -15,6 +15,8 @@ const clamp = (n, a, b) => Math.min(b, Math.max(a, n));
 let currentId = null;
 let currentModel = null;
 let mixer = null;
+let latestOpenSequence = 0;
+let pendingLoadController = null;
 let models = [];
 let radius = 1;
 let bounds = new THREE.Box3();
@@ -290,25 +292,29 @@ function fitCamera(precomputedBounds=null){
   updateLight();
 }
 
-function clearModel(){
-  elastic.abort();
-  elastic.lastPreparationTiming=null;
-  if(!currentModel) return;
-  // Drop cached GPU shader variants while the mesh/materials are still live.
-  elastic.disposeModel(currentModel);
-  scene.remove(currentModel);
+function disposeModelResources(root){
+  if(!root)return;
   const geometries=new Set(), materials=new Set(), textures=new Set();
-  currentModel.traverse(o=>{
+  root.traverse(o=>{
     if(o.geometry) geometries.add(o.geometry);
     for(const m of (Array.isArray(o.material)?o.material:[o.material])){
-      if(!m) continue;
+      if(!m)continue;
       materials.add(m);
-      for(const val of Object.values(m)) if(val?.isTexture) textures.add(val);
+      for(const val of Object.values(m))if(val?.isTexture)textures.add(val);
     }
   });
   for(const g of geometries)g.dispose();
   for(const m of materials)m.dispose();
   for(const t of textures)t.dispose();
+}
+function clearModel(){
+  elastic.abort();
+  elastic.lastPreparationTiming=null;
+  if(!currentModel)return;
+  // Cached GPU variants must be released before their source geometry.
+  elastic.disposeModel(currentModel);
+  scene.remove(currentModel);
+  disposeModelResources(currentModel);
   currentModel=null;
   mixer=null;
 }
@@ -420,6 +426,12 @@ function updateInfo(entry,object,animations,precomputedBounds=null){
 function escapeHtml(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 
 async function openEntry(id,{refreshPreview=false}={}){
+  const sequence=++latestOpenSequence;
+  // Abort an obsolete network/SAF fetch; parsing already in progress cannot
+  // be canceled, so its result is checked and disposed below.
+  pendingLoadController?.abort();
+  const controller=new AbortController();
+  pendingLoadController=controller;
   const totalStart=performance.now();
   // The recent-file list was already read at startup or on a file pick.
   // Refreshing it again invokes synchronous SAF openFileDescriptor probes
@@ -434,15 +446,24 @@ async function openEntry(id,{refreshPreview=false}={}){
     alert(`저장된 파일 경로를 찾을 수 없습니다.\n\n${entry.name}\n${entry.path||entry.uri}\n\n목록의 '재연결'로 새 경로를 지정하세요.`);
     showTab('recent');return;
   }
-  currentId=id;
-  $('modelTag').textContent=entry.name;
+  if(sequence!==latestOpenSequence)return;
   toast(`${entry.name} 불러오는 중...`,4500);
   try{
-    const result=await fetch(fileUrl(id),{cache:'no-store'});
+    const result=await fetch(fileUrl(id),{
+      cache:'no-store',signal:controller.signal
+    });
+    if(sequence!==latestOpenSequence)return;
     if(!result.ok)throw new Error('저장된 파일을 읽을 수 없습니다 (HTTP '+result.status+')');
     const arrayBuffer=await result.arrayBuffer();
+    if(sequence!==latestOpenSequence)return;
     const fetchedAt=performance.now();
     const parsed=await parseModel(entry,arrayBuffer);
+    if(sequence!==latestOpenSequence){
+      // A second model was requested while the first loader was decoding.
+      // It must not replace the newer model or retain decoded GPU resources.
+      disposeModelResources(parsed.obj);
+      return;
+    }
     const parsedAt=performance.now();
     // Compute expensive skinned/world bounds only once. The old load path
     // called Box3.setFromObject 3x (validation, camera fit, info), plus
@@ -451,6 +472,8 @@ async function openEntry(id,{refreshPreview=false}={}){
     const modelBox=new THREE.Box3().setFromObject(parsed.obj);
     if(modelBox.isEmpty())throw new Error('표시할 메시가 없는 모델입니다');
     clearModel();
+    currentId=id;
+    $('modelTag').textContent=entry.name;
     currentModel=parsed.obj;
     forceLighting(currentModel);
     scene.add(currentModel);
@@ -474,9 +497,12 @@ async function openEntry(id,{refreshPreview=false}={}){
     console.info('[LightWheel3D] Load timings (ms)',{name:entry.name,totalMs,readMs,parseMs,setupMs});
     toast(`${entry.name} 로드 완료 · ${totalMs}ms`);
   } catch(e){
+    if(sequence!==latestOpenSequence||e.name==='AbortError')return;
     console.error(e);
     toast(`불러오기 실패: ${e.message}`,6500);
     alert(`모델 로딩 실패: ${entry.name}\n\n${e.message}\n\nFBX의 일부 비표준 버전이나 GLB의 Draco/meshopt 압축은 지원되지 않을 수 있습니다.`);
+  }finally{
+    if(pendingLoadController===controller)pendingLoadController=null;
   }
 }
 
