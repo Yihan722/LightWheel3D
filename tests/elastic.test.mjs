@@ -252,8 +252,9 @@ assert.equal(indexedTool.preparing,false,'indexed picker and connected patch sho
 assert.ok(indexedTool.affected>0);
 assert.ok(indexedTool.pickTrianglesTested<10000,
   'indexed hit testing should inspect only nearby triangle chunks, not the full dense mesh');
-assert.equal(indexedTool.indexCache.get(dense.geometry)?.tree,chunks.tree,
-  'spatial hierarchy should be retained across repeated touches');
+assert.ok(indexedTool.parts.some(part=>
+  indexedTool.indexCache.get(part.originalGeometry)?.tree===chunks.tree),
+  'original source geometry must retain its cached hierarchy while GPU pull uses a temporary geometry');
 indexedTool.move(touchAt(center,40));
 for(let i=0;i<24;i++)indexedTool.update(1/60);
 assert.ok(indexedTool.delta.length()>0,'indexed picker must still allow actual deformation');
