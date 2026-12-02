@@ -605,8 +605,12 @@ export class ElasticPull {
         }
         if(chunks.covered<total)ranges.push([chunks.covered,total]);
       }else ranges.push([0,total]);
-      const sides=Array.isArray(mesh.material)?mesh.material:[mesh.material];
-      const sections=geometry.groups.length?geometry.groups.slice().sort((a,b)=>a.start-b.start):null;
+      const multiMaterial=Array.isArray(mesh.material);
+      const sides=multiMaterial?mesh.material:[mesh.material];
+      const sections=multiMaterial?
+        geometry.groups.slice().sort((a,b)=>a.start-b.start):null;
+      // Three.js renders an array of materials only through groups.
+      if(multiMaterial&&!sections.length)continue;
       let sectionIndex=0;
       const drawStart=geometry.drawRange.start;
       const drawEnd=drawStart+geometry.drawRange.count;
