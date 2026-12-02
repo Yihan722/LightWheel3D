@@ -590,6 +590,12 @@ public final class MainActivity extends Activity {
             removeEntry(id);
             sendJs("window.refreshLibrary && window.refreshLibrary(false)");
         }
-        @JavascriptInterface public String version() { return "1.10"; }
+        @JavascriptInterface public String version() {
+            // Always report the installed APK version; the previous constant
+            // kept returning 1.10 throughout v1.11-v1.18.
+            try {
+                return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            } catch (Exception ignored) { return "unknown"; }
+        }
     }
 }
