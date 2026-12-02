@@ -103,12 +103,115 @@ function* buildSurfacePatch(parts, hit, origin, radius){
       }
     }
   }
-  // Min-heap Dijkstra from the three vertices of the ray-hit face.
+  // Keep only the surface connected to the clicked triangle. Spatially
+  // overlapping eyes, teeth, clothing, and decorations remain independent.
   const startPart=parts.find(p=>p.mesh===hit.object);
   if(!startPart)return 0;
   const startIds=[hit.face.a,hit.face.b,hit.face.c]
     .map(i=>startPart.surfaceIds.get(i)).filter(i=>i!==undefined);
-  if(startIds.length===0)return 0;
+  if(!startIds.length)return 0;
+  const reachable=new Uint8Array(nodes.length);
+  const queue=[];
+  for(const id of new Set(startIds)){
+    if(!reachable[id]){reachable[id]=1;queue.push(id);}
+  }
+  for(let at=0;at<queue.length;at++){
+    if((at%2048)===0)yield;
+    for(const other of nodes[queue[at]].neighbors.keys()){
+      if(!reachable[other]){reachable[other]=1;queue.push(other);}
+    }
+  }
+
+  // Adaptive surface-LOD: never let the geodesic solver exceed 4096
+  // controls, even if the imported skin has hundreds of thousands of vertices.
+  // Vertices remain intact. Increasing complexity means more real vertices
+  // share each control; interpolation below keeps the actual surface smooth.
+  const MAX_CONTROLS=4096;
+  const rawCount=queue.length;
+  let groups,rawToGroup,cellSize=0;
+  for(let level=0;level<20;level++){
+    cellSize=rawCount<=MAX_CONTROLS?0:
+      radius*Math.sqrt(Math.PI/MAX_CONTROLS)*1.10*Math.pow(1.55,level);
+    const parent=new Int32Array(nodes.length); parent.fill(-1);
+    const rank=new Uint8Array(nodes.length);
+    const bx=new Int32Array(nodes.length),by=new Int32Array(nodes.length),bz=new Int32Array(nodes.length);
+    const find=id=>{
+      while(parent[id]!==id){
+        parent[id]=parent[parent[id]];
+        id=parent[id];
+      }
+      return id;
+    };
+    const unite=(a,b)=>{
+      let x=find(a),y=find(b);
+      if(x===y)return;
+      if(rank[x]<rank[y]){const t=x;x=y;y=t;}
+      parent[y]=x;
+      if(rank[x]===rank[y])rank[x]++;
+    };
+    for(let i=0;i<queue.length;i++){
+      if((i%2048)===0)yield;
+      const id=queue[i],p=nodes[id].pos;
+      parent[id]=id;
+      if(cellSize){
+        bx[id]=Math.round((p.x-origin.x)/cellSize);
+        by[id]=Math.round((p.y-origin.y)/cellSize);
+        bz[id]=Math.round((p.z-origin.z)/cellSize);
+      }
+    }
+    if(cellSize){
+      for(let k=0;k<queue.length;k++){
+        if((k%1024)===0)yield;
+        const id=queue[k],node=nodes[id];
+        for(const [other,len] of node.neighbors){
+          if(other<=id||!reachable[other])continue;
+          const sameCell=bx[id]===bx[other]&&by[id]===by[other]&&bz[id]===bz[other];
+          if(!sameCell)continue;
+          // Only merge across actual triangle edges or verified zero-cost
+          // stitched mesh boundaries. Never merge by coordinates alone.
+          if(node.part===nodes[other].part||len===0)unite(id,other);
+        }
+      }
+    }
+    const rootIds=new Map();
+    groups=[];
+    rawToGroup=new Int32Array(nodes.length);rawToGroup.fill(-1);
+    for(let k=0;k<queue.length;k++){
+      if((k%2048)===0)yield;
+      const id=queue[k],root=find(id);
+      let g=rootIds.get(root);
+      if(g===undefined){
+        g=groups.length;
+        rootIds.set(root,g);
+        groups.push({pos:new THREE.Vector3(),count:0,neighbors:new Map(),distance:Infinity});
+      }
+      rawToGroup[id]=g;
+      groups[g].pos.add(nodes[id].pos);
+      groups[g].count++;
+    }
+    if(groups.length<=MAX_CONTROLS)break;
+  }
+  for(const g of groups)g.pos.divideScalar(g.count);
+  const groupLink=(a,b,cost)=>{
+    if(a===b)return;
+    const g=groups[a].neighbors,h=groups[b].neighbors;
+    if(cost<(g.get(b)??Infinity))g.set(b,cost);
+    if(cost<(h.get(a)??Infinity))h.set(a,cost);
+  };
+  for(let k=0;k<queue.length;k++){
+    if((k%1024)===0)yield;
+    const id=queue[k],ga=rawToGroup[id];
+    for(const [other,len] of nodes[id].neighbors){
+      if(other<=id||!reachable[other])continue;
+      const gb=rawToGroup[other];
+      if(ga===gb)continue;
+      // Travel between coarse patch centroids; coincident stitched edges
+      // have zero cost, so both sides of a seam deform continuously.
+      const cost=len===0?0:groups[ga].pos.distanceTo(groups[gb].pos);
+      groupLink(ga,gb,cost);
+    }
+  }
+  // Dijkstra on the bounded control graph, not on all source vertices.
   const heap=[];
   const push=(id,dist)=>{
     let i=heap.length;heap.push({id,dist});
@@ -130,20 +233,22 @@ function* buildSurfacePatch(parts, hit, origin, radius){
     }
     return root;
   };
-  for(const id of new Set(startIds)){
-    const dist=nodes[id].pos.distanceTo(origin);
-    if(dist<nodes[id].distance){nodes[id].distance=dist;push(id,dist);}
+  for(const rawId of new Set(startIds)){
+    const id=rawToGroup[rawId];
+    if(id<0)continue;
+    const d=nodes[rawId].pos.distanceTo(origin);
+    if(d<groups[id].distance){groups[id].distance=d;push(id,d);}
   }
   let heapSteps=0;
   while(heap.length){
-    if((++heapSteps % 1024)===0)yield;
-    const top=pop(),node=nodes[top.id];
-    if(top.dist>node.distance+1e-7)continue;
+    if((++heapSteps%512)===0)yield;
+    const top=pop(),g=groups[top.id];
+    if(top.dist>g.distance+1e-7)continue;
     if(top.dist>radius)break;
-    for(const [other,length] of node.neighbors){
-      const d=top.dist+length;
-      if(d<radius && d<nodes[other].distance){
-        nodes[other].distance=d;push(other,d);
+    for(const [other,len] of g.neighbors){
+      const d=top.dist+len;
+      if(d<radius&&d<groups[other].distance){
+        groups[other].distance=d;push(other,d);
       }
     }
   }
@@ -152,11 +257,21 @@ function* buildSurfacePatch(parts, hit, origin, radius){
     const kept=[];
     let count=0;
     for(const item of part.selected){
-      if((++count % 1024)===0)yield;
+      if((++count%1024)===0)yield;
       const nodeId=part.surfaceIds.get(item.i);
-      const d=nodeId===undefined?Infinity:nodes[nodeId].distance/radius;
+      const gid=nodeId===undefined?-1:rawToGroup[nodeId];
+      if(gid<0)continue;
+      const g=groups[gid];
+      if(!Number.isFinite(g.distance))continue;
+      // Project the fine vertex's position relative to its coarse control.
+      // A continuous correction removes flat/blocky boundaries without
+      // letting nearby but disconnected surfaces influence one another.
+      const radial=nodes[nodeId].pos.distanceTo(origin)-g.pos.distanceTo(origin);
+      const correction=cellSize?
+        THREE.MathUtils.clamp(radial,-cellSize*1.8,cellSize*1.8):0;
+      const d=Math.max(0,g.distance+correction)/radius;
       if(d>=1)continue;
-      const t=Math.max(0,Math.min(1,(d-.38)/.62));
+      const t=THREE.MathUtils.clamp((d-.38)/.62,0,1);
       const smooth=t*t*t*(t*(t*6-15)+10);
       item.weight=1-smooth;
       if(item.weight>.0001)kept.push(item);
@@ -165,6 +280,9 @@ function* buildSurfacePatch(parts, hit, origin, radius){
     affected+=kept.length;
     delete part.surfaceIds;
   }
+  parts.controlGroups=groups.length;
+  parts.verticesPerControl=affected/Math.max(1,groups.length);
+
   return affected;
 }
 function _averageSelectedNormal(part,idA,idB,nodes){
