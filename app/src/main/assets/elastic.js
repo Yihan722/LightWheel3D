@@ -333,14 +333,14 @@ function editableGeometry(source,position){
 // Progressive CPU broadphase. Each static mesh keeps small local-space
 // bounding boxes for groups of triangles. Building is spread across frames;
 // picks still work while an index is incomplete by scanning the remaining tail.
-function triangleVertices(geometry,face,a,b,c) {
+function triangleVertices(geometry,face,a,b,c,outIds=null) {
   const ids=geometry.index;
   const p=geometry.getAttribute('position');
   const i0=ids?ids.getX(face*3):face*3;
   const i1=ids?ids.getX(face*3+1):face*3+1;
   const i2=ids?ids.getX(face*3+2):face*3+2;
   a.fromBufferAttribute(p,i0);b.fromBufferAttribute(p,i1);c.fromBufferAttribute(p,i2);
-  return [i0,i1,i2];
+  if(outIds){outIds[0]=i0;outIds[1]=i1;outIds[2]=i2;}
 }
 function isStaticSurface(mesh){
   return mesh.isMesh && !mesh.isSkinnedMesh &&
@@ -447,6 +447,7 @@ export class ElasticPull {
     const a=new THREE.Vector3(),b=new THREE.Vector3(),c=new THREE.Vector3();
     const localPoint=new THREE.Vector3(),worldPoint=new THREE.Vector3();
     const normal=new THREE.Vector3(),edge1=new THREE.Vector3(),edge2=new THREE.Vector3();
+    const faceIds=new Int32Array(3);
     let tested=0;
     for(const mesh of objects){
       const geometry=mesh.geometry;
@@ -473,7 +474,8 @@ export class ElasticPull {
       for(const [from,to] of ranges){
         for(let face=from;face<to;face++){
           if((++tested%256)===0)yield;
-          const [i0,i1,i2]=triangleVertices(geometry,face,a,b,c);
+          triangleVertices(geometry,face,a,b,c,faceIds);
+          const i0=faceIds[0],i1=faceIds[1],i2=faceIds[2];
           if(mesh.isSkinnedMesh || geometry.morphAttributes?.position?.length){
             mesh.getVertexPosition(i0,a);
             mesh.getVertexPosition(i1,b);
