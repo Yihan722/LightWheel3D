@@ -61,8 +61,8 @@ elasticToggle.onclick=()=>{
 };
 $('elasticRadius').oninput=e=>{
   const v=Number(e.target.value);
-  elastic.setRadius(v/100);
-  $('elasticRadiusVal').textContent=v+'%';
+  elastic.setRadius((v/65)*0.38);
+  $('elasticRadiusVal').textContent=v+'px';
 };
 $('elasticStrength').oninput=e=>{
   const v=Number(e.target.value);
