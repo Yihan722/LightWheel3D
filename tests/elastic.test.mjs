@@ -133,6 +133,66 @@ assert.equal(orbitTool.indexBuilder,null,
   'paused spatial-index construction must resume when elastic is reenabled');
 orbitTool.setEnabled(false);
 
+// Visibility, render drawRange, camera layer and per-group material side
+// must agree with what the renderer actually shows.
+const hiddenMesh=new THREE.Mesh(new THREE.SphereGeometry(.7,14,12),
+  new THREE.MeshStandardMaterial());
+const hiddenGroup=new THREE.Group();hiddenGroup.add(hiddenMesh);
+hiddenGroup.visible=false;hiddenGroup.updateMatrixWorld(true);
+const hiddenTool=new ElasticPull(canvas,camera,{},()=>hiddenGroup,()=>{});
+hiddenTool.setEnabled(true);
+hiddenTool.press(pointer(new THREE.Vector3(0,0,.7)));
+for(let i=0;i<240&&hiddenTool.preparing;i++)hiddenTool.update(1/60);
+assert.equal(hiddenTool.affected,0,'parent-hidden meshes must not be pickable');
+assert.equal(hiddenTool.hitReady,false);
+hiddenTool.setEnabled(false);
+
+const groupGeometry=new THREE.PlaneGeometry(2,2,1,1);
+groupGeometry.clearGroups();
+groupGeometry.addGroup(0,3,0);
+groupGeometry.addGroup(3,3,1);
+const grouped=new THREE.Mesh(groupGeometry,[
+  new THREE.MeshStandardMaterial({side:THREE.BackSide}),
+  new THREE.MeshStandardMaterial({side:THREE.DoubleSide})
+]);
+grouped.updateMatrixWorld(true);
+const faceCenter=face=>{
+  const triangle=[0,1,2].map(i=>groupGeometry.index.getX(face*3+i));
+  const p=groupGeometry.getAttribute('position');
+  return triangle.reduce((sum,id)=>sum.add(new THREE.Vector3().fromBufferAttribute(p,id)),
+    new THREE.Vector3()).multiplyScalar(1/3);
+};
+const groupTool=new ElasticPull(canvas,camera,{},()=>grouped,()=>{});
+groupTool.setEnabled(true);
+groupTool.press(pointer(faceCenter(0)));
+for(let i=0;i<240&&groupTool.preparing;i++)groupTool.update(1/60);
+assert.equal(groupTool.hitReady,false,
+  'BackSide material group must reject a front-face ray');
+groupTool.press(pointer(faceCenter(1)));
+for(let i=0;i<240&&groupTool.preparing;i++)groupTool.update(1/60);
+assert.equal(groupTool.hitReady,true,
+  'second DoubleSide material group must accept a front-face ray');
+groupTool.abort();groupTool.setEnabled(false);
+
+groupGeometry.setDrawRange(3,3);
+const drawTool=new ElasticPull(canvas,camera,{},()=>grouped,()=>{});
+drawTool.setEnabled(true);
+drawTool.press(pointer(faceCenter(0)));
+for(let i=0;i<240&&drawTool.preparing;i++)drawTool.update(1/60);
+assert.equal(drawTool.hitReady,false,
+  'triangles outside geometry.drawRange must not be picked');
+drawTool.setEnabled(false);
+
+const layerTool=new ElasticPull(canvas,camera,{},()=>grouped,()=>{});
+grouped.layers.set(1); // current camera draws only default layer 0
+layerTool.setEnabled(true);
+layerTool.press(pointer(faceCenter(1)));
+for(let i=0;i<240&&layerTool.preparing;i++)layerTool.update(1/60);
+assert.equal(layerTool.hitReady,false,'off-camera-layer meshes must not be picked');
+layerTool.setEnabled(false);
+grouped.layers.set(0);
+groupGeometry.setDrawRange(0,Infinity);
+
 // Test A: connected sphere + a separate, spatially close eye/ornament.
 const sphere=new THREE.Mesh(new THREE.SphereGeometry(1,64,48),new THREE.MeshStandardMaterial());
 const eye=new THREE.Mesh(new THREE.SphereGeometry(.10,12,10),new THREE.MeshStandardMaterial());
@@ -423,7 +483,24 @@ assert.equal(rigTool.poseIndexBuilds,2,
   'changed bone matrices must invalidate and rebuild pose bounds');
 assert.ok(rigTool.pickTrianglesTested<rigGeometry.index.count/3,
   'bone-pose chunk bounds must skip triangles away from the hit');
+rigTool.abort();
+// A large bone translation can move the real mesh entirely outside its
+// source geometry.boundingSphere. The bind sphere must never cull it.
+rigGeometry.computeBoundingSphere();
+rigBone.position.x=2.5;
+rig.updateMatrixWorld(true);rig.skeleton.update();
+camera.position.set(2.5,0,4);
+camera.lookAt(new THREE.Vector3(2.5,0,0));
+camera.updateMatrixWorld(true);
+const remoteSkinPoint=new THREE.Vector3(2.5,0,0);
+rigTool.press(touchAt(remoteSkinPoint));
+for(let i=0;i<1200&&rigTool.preparing;i++)rigTool.update(1/60);
+assert.equal(rigTool.preparing,false,'far-moved skin must prepare');
+assert.ok(rigTool.affected>0,
+  'bind-pose sphere must not reject a bone-moved visible mesh');
 rigTool.abort();rigTool.setEnabled(false);
+camera.position.set(0,0,4);
+camera.lookAt(0,0,0);camera.updateMatrixWorld(true);
 // Test H: the main-thread generator actually hands graph work to a Worker,
 // and aborting during a pending Worker operation must terminate it.
 const workerState={created:0,terminated:0,posted:0};
