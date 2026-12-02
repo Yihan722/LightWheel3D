@@ -1,0 +1,33 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+
+const app=fs.readFileSync('app/src/main/assets/app.js','utf8');
+const activity=fs.readFileSync('app/src/main/java/com/wapaper/lightwheel/MainActivity.java','utf8');
+const start=app.indexOf('async function openEntry(');
+const end=app.indexOf('// Create compact local previews',start);
+assert.ok(start>=0&&end>start);
+const open=app.slice(start,end);
+
+// Model opening should not synchronously query every SAF document in the
+// recent history when the relevant entry is already in memory.
+assert.match(open,/let entry=models\.find\(m=>m\.id===id\)/);
+assert.match(open,/if\(!entry\)\s*\{\s*await refreshLibrary\(false\)/);
+assert.equal((open.match(/await refreshLibrary\(false\)/g)||[]).length,1);
+assert.ok(!/currentId=id;\s*await refreshLibrary\(false\)/.test(open));
+
+// Expensive Box3.setFromObject on skinned models once rather than 4x.
+assert.equal((open.match(/\.setFromObject\(parsed\.obj\)/g)||[]).length,1);
+assert.match(open,/fitCamera\(modelBox\)/);
+assert.match(open,/updateInfo\(entry,currentModel,parsed\.animations\|\|\[\],modelBox\)/);
+assert.match(open,/cacheModelThumbnail\(id,currentModel,modelBox\)/);
+assert.match(open,/if\(!entry\.hasThumbnail\|\|refreshPreview\)/);
+assert.match(app,/function makeThumbnailCamera\(model,precomputedBounds=null\)/);
+assert.match(app,/function refreshLibrary\(showMissingAlert=true\)/);
+
+// Native bridge verifies missing file paths on explicit refresh, but avoids
+// repeatedly opening all NAS-backed file descriptors on ordinary UI updates.
+assert.match(activity,/@JavascriptInterface public String library\(\) \{ return libraryData\(true\); \}/);
+assert.match(activity,/@JavascriptInterface public String libraryCached\(\) \{ return libraryData\(false\); \}/);
+assert.match(activity,/readableCache\.getOrDefault\(id, true\)/);
+assert.match(app,/Native\.libraryCached\(\)/);
+console.log('PASS: optimized model loading avoids redundant SAF reads, shared bounding passes, and unnecessary thumbnail recaptures');
