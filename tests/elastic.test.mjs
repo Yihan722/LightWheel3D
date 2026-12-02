@@ -65,8 +65,9 @@ assert.ok(cheek.tool.parts.every(p=>p.mesh===sphere),
   'unattached eye/ornament must not be selected merely by proximity');
 assert.ok(cheek.tool.brushRadius<.5,
   'view-scaled contact should remain local on a face');
-assert.ok(cheek.tool.controlGroups>0&&cheek.tool.controlGroups<=cheek.tool.affected,
-  'sparse surfaces must retain their meaningful detail instead of forced coarse blobs');
+assert.ok(cheek.tool.controlGroups>0,'the sparse surface needs valid controls');
+assert.equal(cheek.tool.controlCellSize,0,
+  'sparse surfaces must remain unclustered rather than forced into coarse blobs');
 releaseAndCheck(cheek);
 
 // Test B: two separately imported adjacent mesh objects, with an EXACT shared seam.
@@ -146,6 +147,9 @@ while(denseTool.preparing&&frames<5000){
 }
 assert.equal(denseTool.preparing,false,'dense preparation must finish');
 assert.ok(denseTool.affected>45000,'must support >45K affected vertices');
+assert.ok(denseTool.controlCellSize>0,'high-density geometry must use adaptive coarsening');
+assert.ok(denseTool.rawControlNodes>denseTool.controlGroups,
+  'many original surface nodes should share each coarse control');
 assert.ok(denseTool.controlGroups>0&&denseTool.controlGroups<=4096,
   'adaptive control-node count must remain within the fixed 4096 budget');
 assert.ok(denseTool.verticesPerControl>10,
