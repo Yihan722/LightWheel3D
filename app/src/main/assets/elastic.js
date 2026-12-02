@@ -412,6 +412,39 @@ function nearbyIndexedRanges(part,point,radius){
 // Fast GPU path: the source position/normal/UV buffers stay unchanged.
 // Only a single scalar influence attribute is uploaded once per grab.
 // Screen-space spring motion becomes one vec3 uniform per frame.
+// Three.js BufferAttribute supports partial bufferSubData uploads through
+// addUpdateRange(). Group edited vertices into small contiguous ranges,
+// avoiding full-size GPU weight uploads for repeated local grabs.
+function markWeightUpdateRanges(attribute,oldIndices,newItems,total){
+  if(typeof attribute.clearUpdateRanges!=='function' ||
+     typeof attribute.addUpdateRange!=='function'){
+    attribute.needsUpdate=true;
+    return;
+  }
+  attribute.clearUpdateRanges();
+  const bucketSize=256,changed=new Set();
+  for(const i of oldIndices)changed.add(Math.floor(i/bucketSize));
+  for(const item of newItems)changed.add(Math.floor(item.i/bucketSize));
+  const buckets=[...changed].sort((a,b)=>a-b);
+  if(!buckets.length)return;
+  const ranges=[];
+  let begin=buckets[0],end=begin;
+  for(let i=1;i<buckets.length;i++){
+    if(buckets[i]<=end+1){end=buckets[i];continue;}
+    ranges.push([begin*bucketSize,Math.min(total,(end+1)*bucketSize)-begin*bucketSize]);
+    begin=end=buckets[i];
+  }
+  ranges.push([begin*bucketSize,Math.min(total,(end+1)*bucketSize)-begin*bucketSize]);
+  const changedCount=ranges.reduce((n,r)=>n+r[1],0);
+  // Keep GL submission overhead bounded; if the update spans most of
+  // the buffer, one full upload is cheaper than many tiny ranges.
+  if(ranges.length>24||changedCount>total*.68){
+    attribute.addUpdateRange(0,total);
+  }else{
+    for(const [start,count] of ranges)attribute.addUpdateRange(start,count);
+  }
+  attribute.needsUpdate=true;
+}
 function supportsGpuPull(mesh){
   const materials=Array.isArray(mesh.material)?mesh.material:[mesh.material];
   return materials.length>0 && materials.every(mat=>
@@ -782,23 +815,23 @@ export class ElasticPull {
           cached={source,originals:materials.slice(),copies,uniform,
             geometry,weight,attribute,weightedIndices:[]};
           this.gpuMaterials.set(part.mesh,cached);
-        }else{
-          // Clear only weights that were previously used, avoiding a full
-          // 300K-element fill on every successive touch.
-          let count=0;
-          for(const id of cached.weightedIndices){
-            cached.weight[id]=0;
-            if((++count%4096)===0)yield;
-          }
-          cached.weightedIndices.length=0;
         }
+        // The previous and incoming patches jointly define the dirty range.
+        // Keep previous IDs until range calculation completes.
+        markWeightUpdateRanges(cached.attribute,cached.weightedIndices,
+          part.selected,sourcePosition.count);
+        let cleared=0;
+        for(const id of cached.weightedIndices){
+          cached.weight[id]=0;
+          if((++cleared%4096)===0)yield;
+        }
+        cached.weightedIndices.length=0;
         let n=0;
         for(const item of part.selected){
           if((++n%4096)===0)yield;
           cached.weight[item.i]=item.weight;
           cached.weightedIndices.push(item.i);
         }
-        cached.attribute.needsUpdate=true;
         cached.uniform.value.set(0,0,0);
         const geometry=cached.geometry;
         const copies=cached.copies;
