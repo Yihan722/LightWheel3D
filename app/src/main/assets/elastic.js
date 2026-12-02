@@ -1288,8 +1288,13 @@ export class ElasticPull {
     this.dragging=false;this.pointerId=null;
   }
   abort(){
-    if(this.pointerId!==null){
-      try{this.canvas.releasePointerCapture?.(this.pointerId);}catch(_){}
+    // Clear ownership before releasing capture: lostpointercapture may fire
+    // synchronously on some WebViews. Otherwise its release() callback could
+    // re-enter abort() while the old pointer ID is still active.
+    const oldPointer=this.pointerId;
+    this.pointerId=null;
+    if(oldPointer!==null){
+      try{this.canvas.releasePointerCapture?.(oldPointer);}catch(_){}
     }
     this.cleanup();
   }
