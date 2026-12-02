@@ -138,9 +138,13 @@ export class ElasticPull {
     if(!ray)return;
     const p=ray.intersectPlane(this.plane,new THREE.Vector3());
     if(!p)return;
-    this.target.copy(p).sub(this.start);
-    // Limit extension relative to the full supported patch, not a single vertex.
-    const limit=this.brushRadius*.72*this.strength;
+    // A smooth contact plateau still has a finite deformation gradient at its rim.
+    // With smootherstep over 58% of the radius, max |dw/dr| = 1.875/(.58R).
+    // Restrict tangential pull to 0.24R (gradient < 0.78), avoiding the
+    // triangle foldovers reproducible with the old 0.72R cap.
+    // Strength changes the response to the finger, not the safe travel limit.
+    this.target.copy(p).sub(this.start).multiplyScalar(this.strength);
+    const limit=this.brushRadius*.24;
     if(this.target.length()>limit)this.target.setLength(limit);
   }
   end(e){
@@ -177,8 +181,9 @@ export class ElasticPull {
         arr[index+2]=original[index+2]+local.z*weight;
       }
       part.working.needsUpdate=true;
-      // Indexed meshes have shared vertex normals and shade smoothly.
-      if(part.workingGeometry.index)part.workingGeometry.computeVertexNormals();
+      // Recompute normals for indexed AND nonindexed surfaces: GLB/OBJ files
+      // frequently split vertices along UV/material seams.
+      if(part.workingGeometry.getAttribute('normal'))part.workingGeometry.computeVertexNormals();
       part.workingGeometry.computeBoundingSphere();
     }
   }
