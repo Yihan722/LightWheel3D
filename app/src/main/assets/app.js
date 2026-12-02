@@ -147,7 +147,17 @@ function refreshPov(){
   $('pov').value=d;
   $('povVal').textContent=`${d>=0?'+':''}${d}°`;
 }
-controls.addEventListener('change',()=>{refreshPov(); updateLight();});
+// OrbitControls fires "change" on every rotation/damping frame. Pure orbit
+// changes camera orientation, NOT its target. Updating the directional-light
+// shadow frustum on each orbit was forcing unnecessary 2048px shadow updates.
+const lastLightTarget=controls.target.clone();
+controls.addEventListener('change',()=>{
+  refreshPov();
+  if(!lastLightTarget.equals(controls.target)){
+    lastLightTarget.copy(controls.target);
+    updateLight();
+  }
+});
 $('fov').addEventListener('input',e=>{
   camera.fov=Number(e.target.value);
   camera.updateProjectionMatrix();
@@ -708,6 +718,8 @@ createDemo();
 const clock=new THREE.Clock();
 let shownElasticTiming=null;
 let lastElasticStatus='';
+let frameCounter=0;
+let fpsSampleStart=performance.now();
 function draw(){
   requestAnimationFrame(draw);
   const dt=Math.min(0.05,clock.getDelta());
@@ -739,6 +751,16 @@ function draw(){
   }
   controls.update();
   renderer.render(scene,camera);
+  // Sample actual drawn frames once a second. Do not update the DOM on
+  // every frame; it would add more overhead to the rotation itself.
+  frameCounter++;
+  const now=performance.now();
+  if(now-fpsSampleStart>=1000){
+    const fps=Math.round(frameCounter*1000/(now-fpsSampleStart));
+    $('viewFps').textContent='현재 화면 속도: '+fps+' FPS';
+    frameCounter=0;
+    fpsSampleStart=now;
+  }
 }
 function onResize(){
   const w=innerWidth,h=innerHeight;
