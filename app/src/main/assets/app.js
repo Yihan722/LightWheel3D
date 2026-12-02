@@ -579,7 +579,14 @@ $('resizeGrip').addEventListener('pointermove',e=>{
 for(const ev of ['pointerup','pointercancel'])$('resizeGrip').addEventListener(ev,()=>startResize=null);
 
 async function refreshLibrary(showMissingAlert=true){
-  try { models=JSON.parse(Native.library()); }
+  try {
+    // Only explicit verification or app resume needs filesystem probes.
+    // UI-only refreshes reuse last-known readability without reopening every
+    // remotely hosted document through Android's SAF provider.
+    const raw=showMissingAlert||typeof Native.libraryCached!=='function'
+      ? Native.library() : Native.libraryCached();
+    models=JSON.parse(raw);
+  }
   catch(e){toast('파일 목록을 불러올 수 없습니다: '+e.message,4500);models=[];}
   const container=$('recentList');container.replaceChildren();
   const missing=models.filter(m=>!m.exists);
