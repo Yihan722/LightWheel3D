@@ -347,6 +347,45 @@ function isStaticSurface(mesh){
   return mesh.isMesh && !mesh.isSkinnedMesh &&
     !mesh.geometry?.morphAttributes?.position?.length;
 }
+function isIndexedSkin(mesh){
+  const geo=mesh.geometry;
+  return mesh.isSkinnedMesh && mesh.skeleton?.bones?.length>0 &&
+    geo?.attributes?.skinIndex && geo?.attributes?.skinWeight &&
+    !geo?.morphAttributes?.position?.length;
+}
+function isIndexableSurface(mesh){
+  return isStaticSurface(mesh)||isIndexedSkin(mesh);
+}
+// Conservative bone-local bounds for each source triangle chunk.
+// A skinned vertex is a nonnegative weighted sum of its contributing bone
+// transforms, so a union of each participating bone's transformed source
+// bounding box contains the skinned result, without inspecting every vertex.
+function* buildSkinnedPoseIndex(mesh,base){
+  mesh.updateMatrixWorld(true);
+  mesh.skeleton.update();
+  const boneMatrices=mesh.skeleton.boneMatrices;
+  const result={chunks:[],covered:base.covered,complete:false,tree:null};
+  const bone=new THREE.Matrix4(),work=new THREE.Matrix4();
+  const bound=new THREE.Box3();
+  let k=0;
+  for(const chunk of base.chunks){
+    const box=new THREE.Box3().makeEmpty();
+    for(const boneId of chunk.bones||[]){
+      bone.fromArray(boneMatrices,boneId*16);
+      work.copy(mesh.bindMatrixInverse).multiply(bone).multiply(mesh.bindMatrix);
+      bound.copy(chunk.box).applyMatrix4(work);
+      box.union(bound);
+    }
+    // Missing or degenerate weights fall back to the whole-mesh scan:
+    // never silently discard triangles because of an uncertain bound.
+    if(box.isEmpty())box.copy(chunk.box);
+    result.chunks.push({start:chunk.start,end:chunk.end,box});
+    if((++k%8)===0)yield;
+  }
+  yield* buildChunkHierarchy(result);
+  result.complete=true;
+  return result;
+}
 // Build a multi-level conservative spatial hierarchy over the 384-triangle
 // leaf groups. Construct incrementally after the model is visible; unlike
 // an all-at-once BVH build, no single construction frame does unbounded work.
@@ -493,6 +532,8 @@ export class ElasticPull {
     this.gpuMaterials=new WeakMap();
     this.activeModel=null;
     this.indexCache=new WeakMap();
+    this.poseIndexCache=new WeakMap();
+    this.poseIndexBuilds=0;
     this.indexBuilder=null;
     this.warmupFrames=0;
     this.hitReady=false;
@@ -528,7 +569,7 @@ export class ElasticPull {
   *buildIndex(model){
     const meshes=[];
     model.traverse(mesh=>{
-      if(isStaticSurface(mesh)&&mesh.visible&&mesh.geometry?.getAttribute('position')){
+      if(isIndexableSurface(mesh)&&mesh.visible&&mesh.geometry?.getAttribute('position')){
         meshes.push(mesh);
       }
     });
@@ -538,17 +579,34 @@ export class ElasticPull {
       const faces=geo.index?Math.floor(geo.index.count/3):
         Math.floor(geo.getAttribute('position').count/3);
       if(!faces)continue;
-      const index={chunks:[],covered:0,complete:false};
+      const skin=geo.getAttribute('skinIndex'),weights=geo.getAttribute('skinWeight');
+      const withBones=!!(skin&&weights);
+      const index={chunks:[],covered:0,complete:false,withBones};
       this.indexCache.set(geo,index);
       const a=new THREE.Vector3(),b=new THREE.Vector3(),c=new THREE.Vector3();
+      const ids=new Int32Array(3);
       for(let start=0;start<faces;start+=384){
         const end=Math.min(start+384,faces);
         const box=new THREE.Box3().makeEmpty();
+        const boneSet=withBones?new Set():null;
         for(let i=start;i<end;i++){
-          triangleVertices(geo,i,a,b,c);
+          triangleVertices(geo,i,a,b,c,ids);
           box.expandByPoint(a);box.expandByPoint(b);box.expandByPoint(c);
+          if(boneSet){
+            for(let corner=0;corner<3;corner++){
+              const id=ids[corner];
+              for(let slot=0;slot<4;slot++){
+                const weight=slot===0?weights.getX(id):slot===1?weights.getY(id):
+                  slot===2?weights.getZ(id):weights.getW(id);
+                if(weight<=0)continue;
+                const index=slot===0?skin.getX(id):slot===1?skin.getY(id):
+                  slot===2?skin.getZ(id):skin.getW(id);
+                if(Number.isFinite(index))boneSet.add(index);
+              }
+            }
+          }
         }
-        index.chunks.push({start,end,box});
+        index.chunks.push({start,end,box,bones:boneSet?[...boneSet]:null});
         index.covered=end;
         yield;
       }
@@ -565,6 +623,25 @@ export class ElasticPull {
       if(step.done){this.indexBuilder=null;break;}
       if(performance.now()-started>=budgetMs)break;
     }
+  }
+  *skinnedPoseIndex(mesh,base){
+    if(!base?.complete||!base.withBones)return null;
+    mesh.skeleton.update();
+    const matrices=mesh.skeleton.boneMatrices;
+    const previous=this.poseIndexCache.get(mesh);
+    if(previous&&previous.base===base&&previous.matrices.length===matrices.length){
+      let same=true;
+      for(let i=0;i<matrices.length;i++){
+        if(previous.matrices[i]!==matrices[i]){same=false;break;}
+      }
+      if(same)return previous.index;
+    }
+    const index=yield* buildSkinnedPoseIndex(mesh,base);
+    this.poseIndexCache.set(mesh,{
+      base,matrices:new Float32Array(matrices),index
+    });
+    this.poseIndexBuilds++;
+    return index;
   }
   // This avoids Three.js's unbounded intersectObject(model, true), which
   // synchronously checks every triangle on pointerdown for dense models.
@@ -590,7 +667,9 @@ export class ElasticPull {
       }
       const inverse=mesh.matrixWorld.clone().invert();
       const ray=worldRay.clone().applyMatrix4(inverse);
-      const chunks=this.indexCache.get(geometry);
+      const baseChunks=this.indexCache.get(geometry);
+      const chunks=isIndexedSkin(mesh)?
+        yield* this.skinnedPoseIndex(mesh,baseChunks):baseChunks;
       const total=geometry.index?Math.floor(geometry.index.count/3):
         Math.floor(geometry.getAttribute('position').count/3);
       const ranges=[];
@@ -732,7 +811,9 @@ export class ElasticPull {
       const test=new THREE.Vector3(),v=new THREE.Vector3(),n=new THREE.Vector3();
       const skin=mesh.isSkinnedMesh&&typeof mesh.applyBoneTransform==='function';
       const selected=[];
-      const chunkIndex=isStaticSurface(mesh)?this.indexCache.get(source):null;
+      const chunkIndex=isIndexedSkin(mesh)?
+        yield* this.skinnedPoseIndex(mesh,this.indexCache.get(source)):
+        isStaticSurface(mesh)?this.indexCache.get(source):null;
       // For a warmed static mesh, inspect only vertices referenced by
       // triangles whose precomputed bounding boxes touch the brush.
       // The original full scan remains as a correctness fallback.
