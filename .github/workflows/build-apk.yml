@@ -60,7 +60,10 @@ jobs:
         run: |
           node --experimental-default-type=module --check app/src/main/assets/app.js
           node --experimental-default-type=module --check app/src/main/assets/elastic.js
+          node --experimental-default-type=module --check app/src/main/assets/elastic-solve.js
+          node --experimental-default-type=module --check app/src/main/assets/elastic-worker.js
           node --experimental-default-type=module tests/loading.test.mjs
+          node --experimental-default-type=module tests/elastic-worker.test.mjs
       - name: Test 3D elastic deformation with real meshes
         env:
           ELASTIC_STRESS: ${{ inputs.stress && '1' || '0' }}
