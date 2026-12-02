@@ -335,7 +335,7 @@ export class ElasticPull {
     this.parts=[];this.delta=new THREE.Vector3();this.target=new THREE.Vector3();
     this.velocity=new THREE.Vector3();this.raycaster=new THREE.Raycaster();
     this.ndc=new THREE.Vector2();this.start=new THREE.Vector3();this.plane=new THREE.Plane();
-    this.brushRadius=1;this.affected=0;this.sweep=null;this.sweeps=0;
+    this.brushRadius=1;this.affected=0;this.controlGroups=0;this.verticesPerControl=0;this.sweep=null;this.sweeps=0;
     this.preparationFrames=0;
     this.wasDamping=controls?.enableDamping;
     for(const event of ['pointerdown','pointermove','pointerup','pointercancel']){
@@ -447,6 +447,8 @@ export class ElasticPull {
     // Build adjacency from the candidate zone only, walking triangles in
     // chunks; the old 320,000-vertex and 45,000-selection hard stops are gone.
     const connected=yield* buildSurfacePatch(this.parts,hit,this.start,radius);
+    this.controlGroups=this.parts.controlGroups||0;
+    this.verticesPerControl=this.parts.verticesPerControl||0;
     this.parts=this.parts.filter(part=>part.selected.length);
     if(!connected){
       this.notify('연결된 표면을 찾지 못했습니다. 모델을 확대하거나 접촉 범위를 넓혀보세요.');
@@ -611,7 +613,7 @@ export class ElasticPull {
       }
       p.mesh.frustumCulled=p.oldFrustumCulled;
     }
-    this.parts=[];this.affected=0;this.sweeps=0;this.preparationFrames=0;
+    this.parts=[];this.affected=0;this.controlGroups=0;this.verticesPerControl=0;this.sweeps=0;this.preparationFrames=0;
     this.delta.set(0,0,0);this.target.set(0,0,0);this.velocity.set(0,0,0);
     this.dragging=false;this.pointerId=null;
   }
