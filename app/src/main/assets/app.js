@@ -276,6 +276,7 @@ function fitCamera(precomputedBounds=null){
 
 function clearModel(){
   elastic.abort();
+  elastic.lastPreparationTiming=null;
   if(!currentModel) return;
   // Drop cached GPU shader variants while the mesh/materials are still live.
   elastic.disposeModel(currentModel);
@@ -699,11 +700,27 @@ restoreLightSettings();
 createDemo();
 
 const clock=new THREE.Clock();
+let shownElasticTiming=null;
 function draw(){
   requestAnimationFrame(draw);
   const dt=Math.min(0.05,clock.getDelta());
   if(mixer && !elastic.isActive())mixer.update(dt);
   elastic.update(dt);
+  if(elastic.lastPreparationTiming&&
+     elastic.lastPreparationTiming!==shownElasticTiming){
+    shownElasticTiming=elastic.lastPreparationTiming;
+    let out=document.getElementById('elasticPerformance');
+    if(!out){
+      out=document.createElement('div');
+      out.id='elasticPerformance';
+      out.style.cssText='color:#8cb9c6;margin-top:4px;font-size:11px';
+      $('detail').appendChild(out);
+    }
+    const t=shownElasticTiming;
+    out.textContent='마지막 접촉 준비 '+t.totalMs+'ms (표면 '+t.pickMs+
+      ' / 후보 '+t.scanMs+' / 연결 '+t.graphMs+
+      ' / 메시 '+t.meshMs+'ms), 프레임 최고 '+t.maxSliceMs+'ms';
+  }
   controls.update();
   renderer.render(scene,camera);
 }
