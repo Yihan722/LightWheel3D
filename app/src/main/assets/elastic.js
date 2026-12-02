@@ -1132,10 +1132,14 @@ export class ElasticPull {
     this.target.set(0,0,0);
   }
   update(dt){
-    // Keep warming the spatial index while a touch is preparing. Otherwise
-    // the first touch suspends the very acceleration structure it needs.
-    if(this.indexBuilder&&++this.warmupFrames>1){
-      this.advanceIndex(this.preparing?.9:.8);
+    // Normal viewing must not pay any elastic-preparation CPU cost.
+    // Keep the lazy generator parked until the user enables elastic mode.
+    // This is important for dense models where the BVH needs many slices.
+    if(!this.enabled&&!this.isActive())return;
+    // Once elastic is enabled, advance its spatial index in bounded slices.
+    // A pending touch also needs this index, so do not suspend it then.
+    if(this.enabled&&this.indexBuilder&&++this.warmupFrames>1){
+      this.advanceIndex(this.preparing?.9:.6);
     }
     if(this.preparing){
       this.advancePreparation(1.8);
