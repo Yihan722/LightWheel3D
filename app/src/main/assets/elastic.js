@@ -37,8 +37,9 @@ function* buildSurfacePatch(parts, hit, origin, radius, solve){
     part.surfaceIds=nodeByIndex;
     const tmp=new THREE.Vector3();
     let scannedVertices=0;
+    const vertexBatch=part.mesh.isSkinnedMesh?64:256;
     for(const item of part.selected){
-      if((++scannedVertices % 1024)===0) yield;
+      if((++scannedVertices % vertexBatch)===0) yield;
       mesh.getVertexPosition(item.i,tmp);
       tmp.applyMatrix4(mesh.matrixWorld);
       const key=xyzKey(tmp);
@@ -57,7 +58,7 @@ function* buildSurfacePatch(parts, hit, origin, radius, solve){
     for(const [first,last] of ranges){
       totalTriangles+=last-first;
       for(let f=first;f<last;f++){
-        if((f % 1024)===0)yield;
+        if((f % 128)===0)yield;
         const a=index?index.getX(f*3):f*3;
         const b=index?index.getX(f*3+1):f*3+1;
         const c=index?index.getX(f*3+2):f*3+2;
@@ -88,7 +89,7 @@ function* buildSurfacePatch(parts, hit, origin, radius, solve){
   }
   let seamCount=0;
   for(const group of seamEdges.values()){
-    if((++seamCount % 128)===0) yield;
+    if((++seamCount % 32)===0) yield;
     if(group.length<2)continue;
     for(let i=0;i<group.length;i++){
       for(let j=i+1;j<group.length;j++){
@@ -118,7 +119,7 @@ function* buildSurfacePatch(parts, hit, origin, radius, solve){
   const partIds=new Int32Array(nodes.length);
   const edgeFrom=[],edgeTo=[],edgeWeights=[];
   for(let i=0;i<nodes.length;i++){
-    if((i%1024)===0)yield;
+    if((i%256)===0)yield;
     const node=nodes[i];
     positions[i*3]=node.pos.x;
     positions[i*3+1]=node.pos.y;
@@ -251,7 +252,7 @@ function* buildSkinnedPoseIndex(mesh,base){
     // Including that box avoids false negatives on irregular imported rigs.
     box.union(chunk.box);
     result.chunks.push({start:chunk.start,end:chunk.end,box});
-    if((++k%8)===0)yield;
+    yield;
   }
   yield* buildChunkHierarchy(result);
   result.complete=true;
@@ -325,7 +326,7 @@ function nearbyIndexedRanges(part,point,radius){
 // Three.js BufferAttribute supports partial bufferSubData uploads through
 // addUpdateRange(). Group edited vertices into small contiguous ranges,
 // avoiding full-size GPU weight uploads for repeated local grabs.
-function markWeightUpdateRanges(attribute,oldIndices,newItems,total){
+function* markWeightUpdateRanges(attribute,oldIndices,newItems,total){
   if(typeof attribute.clearUpdateRanges!=='function' ||
      typeof attribute.addUpdateRange!=='function'){
     attribute.needsUpdate=true;
@@ -333,8 +334,15 @@ function markWeightUpdateRanges(attribute,oldIndices,newItems,total){
   }
   attribute.clearUpdateRanges();
   const bucketSize=256,changed=new Set();
-  for(const i of oldIndices)changed.add(Math.floor(i/bucketSize));
-  for(const item of newItems)changed.add(Math.floor(item.i/bucketSize));
+  let k=0;
+  for(const i of oldIndices){
+    changed.add(Math.floor(i/bucketSize));
+    if((++k%2048)===0)yield;
+  }
+  for(const item of newItems){
+    changed.add(Math.floor(item.i/bucketSize));
+    if((++k%2048)===0)yield;
+  }
   const buckets=[...changed].sort((a,b)=>a-b);
   if(!buckets.length)return;
   const ranges=[];
@@ -460,8 +468,11 @@ export class ElasticPull {
       this.indexCache.set(geo,index);
       const a=new THREE.Vector3(),b=new THREE.Vector3(),c=new THREE.Vector3();
       const ids=new Int32Array(3);
-      for(let start=0;start<faces;start+=384){
-        const end=Math.min(start+384,faces);
+      // Bone-weight reads are much more expensive than static vertices.
+      // 96 triangles per idle slice bounds even large-rig startup work.
+      const chunkFaces=withBones?96:192;
+      for(let start=0;start<faces;start+=chunkFaces){
+        const end=Math.min(start+chunkFaces,faces);
         const box=new THREE.Box3().makeEmpty();
         const boneSet=withBones?new Set():null;
         for(let i=start;i<end;i++){
@@ -487,6 +498,8 @@ export class ElasticPull {
       }
       yield* buildChunkHierarchy(index);
       index.complete=true;
+      // Precompute the rest-pose bounds while idle, before the first touch.
+      if(withBones&&mesh.skeleton)yield* this.skinnedPoseIndex(mesh,index);
     }
   }
   advanceIndex(budgetMs=1.2){
@@ -570,7 +583,7 @@ export class ElasticPull {
       const side=material?.side??THREE.FrontSide;
       for(const [from,to] of ranges){
         for(let face=from;face<to;face++){
-          if((++tested%256)===0)yield;
+          if((++tested%(mesh.isSkinnedMesh?32:128))===0)yield;
           triangleVertices(geometry,face,a,b,c,faceIds);
           const i0=faceIds[0],i1=faceIds[1],i2=faceIds[2];
           if(mesh.isSkinnedMesh || geometry.morphAttributes?.position?.length){
@@ -662,7 +675,9 @@ export class ElasticPull {
     if(this.preparing||this.parts.length)this.abort();
     const model=this.getModel();
     if(!model||!this.pointerRay(e))return;
-    model.updateMatrixWorld(true);
+    // Rendering has already updated scene matrices. Avoid a forced
+    // recursive world-matrix traversal in the pointer event handler.
+    // The following animation frame performs any required updates.
     const ray=this.raycaster.ray.clone();
     this.dragging=true;this.pointerId=e.pointerId;
     this.hitReady=false;
@@ -672,7 +687,8 @@ export class ElasticPull {
     this.preparationFrames=0;
     this.preparation=this.pickAndPrepare(model,ray);
     try{this.canvas.setPointerCapture?.(e.pointerId);}catch(_){}
-    this.advancePreparation(1.5);
+    // Do not execute even one geometry scan from pointerdown itself.
+    // Begin the budgeted work from the following render frame.
   }
   *solveGraph(graph){
     if(typeof Worker!=='function')return solveSurfaceGraph(graph);
@@ -811,7 +827,7 @@ export class ElasticPull {
         const partLike={mesh,originalGeometry:source,chunkIndex};
         for(const [from,to] of nearbyIndexedRanges(partLike,this.start,radius)){
           for(let face=from;face<to;face++){
-            if((face%512)===0)yield;
+            if((face%64)===0)yield;
             const a=source.index?source.index.getX(face*3):face*3;
             const b=source.index?source.index.getX(face*3+1):face*3+1;
             const c=source.index?source.index.getX(face*3+2):face*3+2;
@@ -823,8 +839,9 @@ export class ElasticPull {
         *[Symbol.iterator](){for(let i=0;i<position.count;i++)yield i;}
       };
       let checked=0;
+      const scanBatch=mesh.isSkinnedMesh||source.morphAttributes?.position?.length?64:256;
       for(const i of iterator){
-        if((++checked%768)===0)yield;
+        if((++checked%scanBatch)===0)yield;
         mesh.getVertexPosition(i,v);
         test.copy(v).applyMatrix4(mesh.matrixWorld).sub(this.start);
         const dsq=test.lengthSq();
@@ -867,7 +884,10 @@ export class ElasticPull {
       // Large patches are driven by GPU vertex displacement. Original
       // geometry buffers are not modified, and the CPU spring updates only
       // a vec3 uniform rather than all the vertex positions each frame.
-      if(part.selected.length>=3000 && supportsGpuPull(part.mesh)){
+      // A small brush on a huge mesh must not clone the *entire* position
+      // and normal buffers. Use GPU when either the patch or model is large.
+      if((part.selected.length>=3000||sourcePosition.count>=16000) &&
+         supportsGpuPull(part.mesh)){
         const originals=part.mesh.material;
         const materials=Array.isArray(originals)?originals:[originals];
         let cached=this.gpuMaterials.get(part.mesh);
@@ -890,17 +910,17 @@ export class ElasticPull {
         }
         // The previous and incoming patches jointly define the dirty range.
         // Keep previous IDs until range calculation completes.
-        markWeightUpdateRanges(cached.attribute,cached.weightedIndices,
+        yield* markWeightUpdateRanges(cached.attribute,cached.weightedIndices,
           part.selected,sourcePosition.count);
         let cleared=0;
         for(const id of cached.weightedIndices){
           cached.weight[id]=0;
-          if((++cleared%4096)===0)yield;
+          if((++cleared%1024)===0)yield;
         }
         cached.weightedIndices.length=0;
         let n=0;
         for(const item of part.selected){
-          if((++n%4096)===0)yield;
+          if((++n%1024)===0)yield;
           cached.weight[item.i]=item.weight;
           cached.weightedIndices.push(item.i);
         }
@@ -1011,11 +1031,11 @@ export class ElasticPull {
     }
   }
   update(dt){
-    if(this.indexBuilder&&!this.isActive()&&++this.warmupFrames>18){
-      this.advanceIndex(1.2);
+    if(this.indexBuilder&&!this.isActive()&&++this.warmupFrames>1){
+      this.advanceIndex(.8);
     }
     if(this.preparing){
-      this.advancePreparation(3.5);
+      this.advancePreparation(1.8);
       if(this.preparing)return;
     }
     if(!this.parts.length)return;
@@ -1056,7 +1076,7 @@ export class ElasticPull {
       if(sweep.item>=list.length){
         // Smaller meshes update normals from actual triangles. For very large
         // meshes, avoid blocking the UI with full-geometry normal scans.
-        if(part.workingGeometry.getAttribute('normal')&&part.working.count<30000
+        if(part.workingGeometry.getAttribute('normal')&&part.working.count<3000
            &&(this.sweeps%2)===0){
           part.workingGeometry.computeVertexNormals();
         }
