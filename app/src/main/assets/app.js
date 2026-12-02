@@ -277,6 +277,8 @@ function fitCamera(precomputedBounds=null){
 function clearModel(){
   elastic.abort();
   if(!currentModel) return;
+  // Drop cached GPU shader variants while the mesh/materials are still live.
+  elastic.disposeModel(currentModel);
   scene.remove(currentModel);
   const geometries=new Set(), materials=new Set(), textures=new Set();
   currentModel.traverse(o=>{
