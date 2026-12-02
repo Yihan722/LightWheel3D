@@ -436,6 +436,7 @@ export class ElasticPull {
       const entry=this.gpuMaterials.get(mesh);
       if(!entry)return;
       for(const material of entry.copies)material.dispose();
+      if(entry.geometry)entry.geometry.dispose();
       this.gpuMaterials.delete(mesh);
     });
     if(this.activeModel===model)this.activeModel=null;
@@ -717,26 +718,44 @@ export class ElasticPull {
       // geometry buffers are not modified, and the CPU spring updates only
       // a vec3 uniform rather than all the vertex positions each frame.
       if(part.selected.length>=3000 && supportsGpuPull(part.mesh)){
-        const weight=new Float32Array(sourcePosition.count);
-        let n=0;
-        for(const item of part.selected){
-          if((++n%4096)===0)yield;
-          weight[item.i]=item.weight;
-        }
-        const geometry=editableGeometry(source,sourcePosition,false);
-        geometry.setAttribute('elasticWeight',new THREE.BufferAttribute(weight,1));
         const originals=part.mesh.material;
         const materials=Array.isArray(originals)?originals:[originals];
         let cached=this.gpuMaterials.get(part.mesh);
-        if(!cached || cached.originals.length!==materials.length ||
+        if(!cached || cached.source!==source || cached.originals.length!==materials.length ||
            !materials.every((material,i)=>cached.originals[i]===material)){
-          if(cached)for(const material of cached.copies)material.dispose();
+          if(cached){
+            for(const material of cached.copies)material.dispose();
+            cached.geometry.dispose();
+          }
+          const weight=new Float32Array(sourcePosition.count);
+          const geometry=editableGeometry(source,sourcePosition,false);
+          const attribute=new THREE.BufferAttribute(weight,1);
+          attribute.setUsage(THREE.DynamicDrawUsage);
+          geometry.setAttribute('elasticWeight',attribute);
           const uniform={value:new THREE.Vector3()};
           const copies=materials.map(mat=>addGpuElasticShader(mat,uniform));
-          cached={originals:materials.slice(),copies,uniform};
+          cached={source,originals:materials.slice(),copies,uniform,
+            geometry,weight,attribute,weightedIndices:[]};
           this.gpuMaterials.set(part.mesh,cached);
+        }else{
+          // Clear only weights that were previously used, avoiding a full
+          // 300K-element fill on every successive touch.
+          let count=0;
+          for(const id of cached.weightedIndices){
+            cached.weight[id]=0;
+            if((++count%4096)===0)yield;
+          }
+          cached.weightedIndices.length=0;
         }
+        let n=0;
+        for(const item of part.selected){
+          if((++n%4096)===0)yield;
+          cached.weight[item.i]=item.weight;
+          cached.weightedIndices.push(item.i);
+        }
+        cached.attribute.needsUpdate=true;
         cached.uniform.value.set(0,0,0);
+        const geometry=cached.geometry;
         const copies=cached.copies;
         part.oldMaterial=originals;
         part.newMaterials=copies;
@@ -914,7 +933,9 @@ export class ElasticPull {
       }
       if(p.workingGeometry!==p.originalGeometry){
         p.mesh.geometry=p.originalGeometry;
-        p.workingGeometry.dispose();
+        // GPU geometry is cached across successive grabs, and its source
+        // buffers are shared. Disposing it here would force costly reuploads.
+        if(!p.gpu)p.workingGeometry.dispose();
       }
       p.mesh.frustumCulled=p.oldFrustumCulled;
     }
