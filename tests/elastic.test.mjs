@@ -166,7 +166,10 @@ assert.ok(gpuPart.mesh.geometry.getAttribute('elasticWeight').count===576*576,
   'GPU weights must cover every vertex of the original mesh');
 assert.ok(gpuPart.mesh.geometry.getAttribute('elasticWeight').array.some(v=>v>0),
   'GPU brush has nonzero weights for affected vertices');
-assert.equal(gpuPart.oldMaterial,dense.material,'original material must be retained');
+assert.notEqual(gpuPart.oldMaterial,dense.material,
+  'GPU pull must temporarily use a separate shader material');
+assert.equal(gpuPart.mesh.material,gpuPart.newMaterials[0],
+  'GPU mesh should use the new elastic shader variant');
 const shader={
   uniforms:{},
   vertexShader:'#include <common>\\n#include <begin_vertex>\\n#include <morphtarget_vertex>\\n#include <skinning_vertex>\\n#include <project_vertex>'
@@ -182,8 +185,13 @@ assert.equal(shader.uniforms.uElasticDelta,gpuPart.gpuUniform,
 denseTool.move(touchAt(center,44));
 for(let i=0;i<180;i++)denseTool.update(1/60);
 assert.ok(denseTool.delta.length()>0,'dense mesh patch must deform');
+assert.ok(gpuPart.gpuUniform.value.lengthSq()>0,
+  'per-frame elastic movement should reach the GPU uniform');
+const firstShader=gpuPart.newMaterials[0];
 denseTool.abort();
 assert.equal(denseTool.isActive(),false);
+assert.equal(dense.material,gpuPart.oldMaterial,
+  'source material should be restored when the pull finishes');
 assert.equal(dense.geometry.getAttribute('position').count,576*576,
   'dense geometry must be preserved');
 denseTool.setEnabled(false);
