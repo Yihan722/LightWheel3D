@@ -88,6 +88,7 @@ window.addEventListener('unhandledrejection',e=>{const n=document.getElementById
     <div class="divider"></div>
     <button class="btn" id="elasticToggle" aria-pressed="false" style="width:100%;font-size:11px">탄성 잡아당기기: 꺼짐</button>
     <label class="toggle" style="margin:6px 0"><input id="elasticFast" type="checkbox" checked> 빠른 잡기 (기본 · 단일 메시 국소 변형)</label>
+    <div id="elasticStatus" aria-live="polite" style="font-size:10px;color:#8cb9c6;min-height:13px;margin:4px 0"></div>
     <p style="font-size:10px;color:#9eb0c0;line-height:1.4">해제하면 인접 메시의 연결 경계까지 계산하는 정밀 모드입니다. 빠른 잡기는 반응 속도가 우선이며 떨어진 부품을 같이 당기지 않습니다.</p>
     <div class="row"><label for="elasticRadius">접촉 범위 (화면 기준)</label><span class="num" id="elasticRadiusVal">65px</span></div>
     <input id="elasticRadius" type="range" min="20" max="120" step="5" value="65"/>
