@@ -50,6 +50,8 @@ jobs:
           test -s .ci-signing/debug.keystore
       - name: Compile APK
         run: gradle --no-daemon --stacktrace :app:assembleDebug
+      - name: Test 3D elastic deformation with real meshes
+        run: node --experimental-default-type=module tests/elastic.test.mjs
       - name: Publish APK
         uses: actions/upload-artifact@v4
         with:
