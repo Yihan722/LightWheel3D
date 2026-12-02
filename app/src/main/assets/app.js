@@ -441,12 +441,16 @@ async function openEntry(id,{refreshPreview=false}={}){
     await refreshLibrary(false);
     entry=models.find(m=>m.id===id);
   }
-  if(!entry)return;
+  if(sequence!==latestOpenSequence)return;
+  if(!entry){
+    if(pendingLoadController===controller)pendingLoadController=null;
+    return;
+  }
   if(!entry.exists){
+    if(pendingLoadController===controller)pendingLoadController=null;
     alert(`저장된 파일 경로를 찾을 수 없습니다.\n\n${entry.name}\n${entry.path||entry.uri}\n\n목록의 '재연결'로 새 경로를 지정하세요.`);
     showTab('recent');return;
   }
-  if(sequence!==latestOpenSequence)return;
   toast(`${entry.name} 불러오는 중...`,4500);
   try{
     const result=await fetch(fileUrl(id),{
@@ -771,7 +775,7 @@ function draw(){
       $('detail').appendChild(out);
     }
     const t=shownElasticTiming;
-    out.textContent='마지막 접촉 준비 '+t.totalMs+'ms (표면 '+t.pickMs+
+    out.textContent='마지막 접촉 준비 경과(대기 포함) '+t.totalMs+'ms (표면 '+t.pickMs+
       ' / 후보 '+t.scanMs+' / 연결 '+t.graphMs+
       ' / 메시 '+t.meshMs+'ms), 프레임 최고 '+t.maxSliceMs+'ms';
   }
