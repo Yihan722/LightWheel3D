@@ -327,6 +327,39 @@ function editableGeometry(source,position){
   return geometry;
 }
 
+// Progressive CPU broadphase. Each static mesh keeps small local-space
+// bounding boxes for groups of triangles. Building is spread across frames;
+// picks still work while an index is incomplete by scanning the remaining tail.
+function triangleVertices(geometry,face,a,b,c) {
+  const ids=geometry.index;
+  const p=geometry.getAttribute('position');
+  const i0=ids?ids.getX(face*3):face*3;
+  const i1=ids?ids.getX(face*3+1):face*3+1;
+  const i2=ids?ids.getX(face*3+2):face*3+2;
+  a.fromBufferAttribute(p,i0);b.fromBufferAttribute(p,i1);c.fromBufferAttribute(p,i2);
+  return [i0,i1,i2];
+}
+function isStaticSurface(mesh){
+  return mesh.isMesh && !mesh.isSkinnedMesh &&
+    !mesh.geometry?.morphAttributes?.position?.length;
+}
+function nearbyIndexedRanges(part,point,radius){
+  const index=part.chunkIndex;
+  const geometry=part.originalGeometry||part.workingGeometry;
+  const count=geometry.index?Math.floor(geometry.index.count/3):
+    Math.floor(geometry.getAttribute('position').count/3);
+  if(!index)return [[0,count]];
+  const result=[];
+  const world=part.mesh.matrixWorld;
+  const box=new THREE.Box3();
+  for(const chunk of index.chunks){
+    box.copy(chunk.box).applyMatrix4(world);
+    if(box.distanceToPoint(point)<=radius)result.push([chunk.start,chunk.end]);
+  }
+  if(index.covered<count)result.push([index.covered,count]);
+  return result;
+}
+
 export class ElasticPull {
   constructor(canvas,camera,controls,getModel,notify){
     this.canvas=canvas;this.camera=camera;this.controls=controls;
@@ -339,6 +372,11 @@ export class ElasticPull {
     this.ndc=new THREE.Vector2();this.start=new THREE.Vector3();this.plane=new THREE.Plane();
     this.brushRadius=1;this.affected=0;this.controlGroups=0;this.controlCellSize=0;this.rawControlNodes=0;this.verticesPerControl=0;this.sweep=null;this.sweeps=0;
     this.preparationFrames=0;
+    this.indexCache=new WeakMap();
+    this.indexBuilder=null;
+    this.warmupFrames=0;
+    this.hitReady=false;
+    this.lastPointer=null;
     this.wasDamping=controls?.enableDamping;
     for(const event of ['pointerdown','pointermove','pointerup','pointercancel']){
       const fn=event==='pointerdown'?this.press.bind(this):event==='pointermove'?this.move.bind(this):this.end.bind(this);
@@ -348,6 +386,146 @@ export class ElasticPull {
       if(this.pointerId===e.pointerId)this.release();
     },true);
   }
+  warmup(model){
+    // Never put full triangle indexing on the load/open path.
+    this.indexBuilder=this.buildIndex(model);
+    this.warmupFrames=0;
+  }
+  *buildIndex(model){
+    const meshes=[];
+    model.traverse(mesh=>{
+      if(isStaticSurface(mesh)&&mesh.visible&&mesh.geometry?.getAttribute('position')){
+        meshes.push(mesh);
+      }
+    });
+    for(const mesh of meshes){
+      const geo=mesh.geometry;
+      if(this.indexCache.has(geo))continue;
+      const faces=geo.index?Math.floor(geo.index.count/3):
+        Math.floor(geo.getAttribute('position').count/3);
+      if(!faces)continue;
+      const index={chunks:[],covered:0,complete:false};
+      this.indexCache.set(geo,index);
+      const a=new THREE.Vector3(),b=new THREE.Vector3(),c=new THREE.Vector3();
+      for(let start=0;start<faces;start+=384){
+        const end=Math.min(start+384,faces);
+        const box=new THREE.Box3().makeEmpty();
+        for(let i=start;i<end;i++){
+          triangleVertices(geo,i,a,b,c);
+          box.expandByPoint(a);box.expandByPoint(b);box.expandByPoint(c);
+        }
+        index.chunks.push({start,end,box});
+        index.covered=end;
+        yield;
+      }
+      index.complete=true;
+    }
+  }
+  advanceIndex(budgetMs=1.2){
+    if(!this.indexBuilder)return;
+    const started=performance.now();
+    let count=0;
+    while(this.indexBuilder&&count++<64){
+      const step=this.indexBuilder.next();
+      if(step.done){this.indexBuilder=null;break;}
+      if(performance.now()-started>=budgetMs)break;
+    }
+  }
+  // This avoids Three.js's unbounded intersectObject(model, true), which
+  // synchronously checks every triangle on pointerdown for dense models.
+  *pickSurface(model,worldRay){
+    let best=null;
+    let bestDistance=Infinity;
+    const objects=[];
+    model.traverse(mesh=>{
+      if(mesh.isMesh&&mesh.visible&&mesh.geometry?.getAttribute('position'))
+        objects.push(mesh);
+    });
+    const a=new THREE.Vector3(),b=new THREE.Vector3(),c=new THREE.Vector3();
+    const localPoint=new THREE.Vector3(),worldPoint=new THREE.Vector3();
+    const normal=new THREE.Vector3(),edge1=new THREE.Vector3(),edge2=new THREE.Vector3();
+    let tested=0;
+    for(const mesh of objects){
+      const geometry=mesh.geometry;
+      // Skip entire objects before doing triangle work.
+      if(geometry.boundingSphere&&!mesh.isSkinnedMesh){
+        const sphere=geometry.boundingSphere.clone().applyMatrix4(mesh.matrixWorld);
+        if(!worldRay.intersectsSphere(sphere))continue;
+      }
+      const inverse=mesh.matrixWorld.clone().invert();
+      const ray=worldRay.clone().applyMatrix4(inverse);
+      const chunks=this.indexCache.get(geometry);
+      const total=geometry.index?Math.floor(geometry.index.count/3):
+        Math.floor(geometry.getAttribute('position').count/3);
+      const ranges=[];
+      if(chunks){
+        for(const ch of chunks.chunks){
+          if(ray.intersectsBox(ch.box))ranges.push([ch.start,ch.end]);
+        }
+        if(chunks.covered<total)ranges.push([chunks.covered,total]);
+      }else ranges.push([0,total]);
+      const sides=Array.isArray(mesh.material)?mesh.material:[mesh.material];
+      const material=sides.find(Boolean);
+      const side=material?.side??THREE.FrontSide;
+      for(const [from,to] of ranges){
+        for(let face=from;face<to;face++){
+          if((++tested%256)===0)yield;
+          const [i0,i1,i2]=triangleVertices(geometry,face,a,b,c);
+          if(mesh.isSkinnedMesh || geometry.morphAttributes?.position?.length){
+            mesh.getVertexPosition(i0,a);
+            mesh.getVertexPosition(i1,b);
+            mesh.getVertexPosition(i2,c);
+          }
+          const hit=side===THREE.BackSide?
+            ray.intersectTriangle(c,b,a,true,localPoint):
+            ray.intersectTriangle(a,b,c,side!==THREE.DoubleSide,localPoint);
+          if(!hit)continue;
+          worldPoint.copy(hit).applyMatrix4(mesh.matrixWorld);
+          const distance=worldPoint.distanceTo(worldRay.origin);
+          if(distance>=bestDistance||distance<0.00000001)continue;
+          edge1.subVectors(b,a);edge2.subVectors(c,a);
+          normal.crossVectors(edge1,edge2).normalize();
+          bestDistance=distance;
+          best={object:mesh,point:worldPoint.clone(),
+            face:{a:i0,b:i1,c:i2,normal:normal.clone()},distance};
+        }
+      }
+      yield;
+    }
+    return best;
+  }
+  *pickAndPrepare(model,ray){
+    const hit=yield* this.pickSurface(model,ray);
+    if(!hit){
+      this.notify('표면을 찾지 못했습니다. 모델을 터치해 주세요.');
+      return false;
+    }
+    this.camera.getWorldDirection(_tmpDir);
+    const depth=Math.max(.0001,hit.point.clone().sub(this.camera.position).dot(_tmpDir));
+    const height=Math.max(1,this.canvas.getBoundingClientRect().height);
+    const fov=this.camera.isPerspectiveCamera?
+      THREE.MathUtils.degToRad(this.camera.fov):Math.PI/3;
+    const worldPerPx=this.camera.isOrthographicCamera?
+      (this.camera.top-this.camera.bottom)/height:
+      2*depth*Math.tan(fov/2)/height;
+    this.brushRadius=Math.max(worldPerPx*65*(this.radiusRatio/.38),1e-7);
+    this.start.copy(hit.point);
+    this.plane.setFromNormalAndCoplanarPoint(_tmpDir,this.start);
+    this.hitReady=true;
+    if(this.lastPointer)this.updateTarget(this.lastPointer);
+    return yield* this.prepare(model,hit);
+  }
+  updateTarget(e){
+    if(!this.hitReady)return;
+    const ray=this.pointerRay(e);
+    if(!ray)return;
+    const p=ray.intersectPlane(this.plane,new THREE.Vector3());
+    if(!p)return;
+    this.target.copy(p).sub(this.start).multiplyScalar(this.strength);
+    const limit=this.brushRadius*.24;
+    if(this.target.length()>limit)this.target.setLength(limit);
+  }
+
   setEnabled(value){
     const next=!!value;
     if(this.enabled===next)return;
@@ -382,22 +560,14 @@ export class ElasticPull {
     const model=this.getModel();
     if(!model||!this.pointerRay(e))return;
     model.updateMatrixWorld(true);
-    const hits=this.raycaster.intersectObject(model,true);
-    const hit=hits.find(h=>h.object?.isMesh&&h.object.visible&&h.face);
-    if(!hit)return;
-    this.camera.getWorldDirection(_tmpDir);
-    const depth=Math.max(.0001,hit.point.clone().sub(this.camera.position).dot(_tmpDir));
-    const height=Math.max(1,this.canvas.getBoundingClientRect().height);
-    const fov=this.camera.isPerspectiveCamera?THREE.MathUtils.degToRad(this.camera.fov):Math.PI/3;
-    const worldPerPx=this.camera.isOrthographicCamera?(this.camera.top-this.camera.bottom)/height:2*depth*Math.tan(fov/2)/height;
-    this.brushRadius=Math.max(worldPerPx*65*(this.radiusRatio/.38),1e-7);
-    this.start.copy(hit.point);
-    this.plane.setFromNormalAndCoplanarPoint(_tmpDir,this.start);
+    const ray=this.raycaster.ray.clone();
     this.dragging=true;this.pointerId=e.pointerId;
+    this.hitReady=false;
+    this.lastPointer={clientX:e.clientX,clientY:e.clientY};
     this.target.set(0,0,0);this.delta.set(0,0,0);this.velocity.set(0,0,0);
     this.preparing=true;
     this.preparationFrames=0;
-    this.preparation=this.prepare(model,hit);
+    this.preparation=this.pickAndPrepare(model,ray);
     try{this.canvas.setPointerCapture?.(e.pointerId);}catch(_){}
     this.advancePreparation(1.5);
   }
@@ -531,13 +701,8 @@ export class ElasticPull {
     if(!this.enabled)return;
     this.stopEvent(e);
     if(!this.dragging||e.pointerId!==this.pointerId)return;
-    const ray=this.pointerRay(e);
-    if(!ray)return;
-    const p=ray.intersectPlane(this.plane,new THREE.Vector3());
-    if(!p)return;
-    this.target.copy(p).sub(this.start).multiplyScalar(this.strength);
-    const limit=this.brushRadius*.24;
-    if(this.target.length()>limit)this.target.setLength(limit);
+    this.lastPointer={clientX:e.clientX,clientY:e.clientY};
+    this.updateTarget(this.lastPointer);
   }
   end(e){
     if(!this.enabled)return;
@@ -556,6 +721,9 @@ export class ElasticPull {
     }
   }
   update(dt){
+    if(this.indexBuilder&&!this.isActive()&&++this.warmupFrames>18){
+      this.advanceIndex(1.2);
+    }
     if(this.preparing){
       this.advancePreparation(3.5);
       if(this.preparing)return;
@@ -610,6 +778,7 @@ export class ElasticPull {
   }
   cleanup(){
     this.preparation=null;this.preparing=false;this.sweep=null;this.appliedDelta=null;
+    this.hitReady=false;this.lastPointer=null;
     for(const p of this.parts){
       if(p.workingGeometry!==p.originalGeometry){
         p.mesh.geometry=p.originalGeometry;
