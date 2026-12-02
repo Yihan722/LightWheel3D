@@ -175,7 +175,7 @@ const shader={
 gpuPart.newMaterials[0].onBeforeCompile(shader,{});
 assert.match(shader.vertexShader,/attribute float elasticWeight;/,
   'shader must declare per-vertex weights');
-assert.match(shader.vertexShader,/transformed\\.xyz \\+= elasticWeight \\* uElasticDelta;/,
+assert.match(shader.vertexShader,/transformed\.xyz \+= elasticWeight \* uElasticDelta;/,
   'shader must apply world drag after skinning');
 assert.equal(shader.uniforms.uElasticDelta,gpuPart.gpuUniform,
   'shader material must share live drag uniform');
