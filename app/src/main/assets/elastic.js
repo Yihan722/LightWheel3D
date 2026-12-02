@@ -347,18 +347,62 @@ function isStaticSurface(mesh){
   return mesh.isMesh && !mesh.isSkinnedMesh &&
     !mesh.geometry?.morphAttributes?.position?.length;
 }
+// Build a multi-level conservative spatial hierarchy over the 384-triangle
+// leaf groups. Construct incrementally after the model is visible; unlike
+// an all-at-once BVH build, no single construction frame does unbounded work.
+function* buildChunkHierarchy(index){
+  let layer=index.chunks.map(chunk=>({box:chunk.box,chunk,children:null}));
+  while(layer.length>1){
+    const next=[];
+    for(let i=0;i<layer.length;i+=8){
+      const children=layer.slice(i,i+8);
+      const bounds=new THREE.Box3().makeEmpty();
+      for(const child of children)bounds.union(child.box);
+      next.push({box:bounds,children,chunk:null});
+      if((i%256)===0)yield;
+    }
+    layer=next;
+  }
+  index.tree=layer[0]||null;
+}
+function* visitChunkTree(index,intersects){
+  // Generator form allows early traversal/limited allocation for queries.
+  // All emitted leaves are guaranteed conservative (no missed triangles).
+  if(!index.tree){
+    for(const chunk of index.chunks)if(intersects(chunk.box))yield chunk;
+    return;
+  }
+  const stack=[index.tree];
+  while(stack.length){
+    const node=stack.pop();
+    if(!intersects(node.box))continue;
+    if(node.chunk){yield node.chunk;continue;}
+    for(let i=node.children.length-1;i>=0;i--)stack.push(node.children[i]);
+  }
+}
 function nearbyIndexedRanges(part,point,radius){
   const index=part.chunkIndex;
   const geometry=part.originalGeometry||part.workingGeometry;
   const count=geometry.index?Math.floor(geometry.index.count/3):
     Math.floor(geometry.getAttribute('position').count/3);
   if(!index)return [[0,count]];
+  const inverse=part.mesh.matrixWorld.clone().invert();
+  const localPoint=point.clone().applyMatrix4(inverse);
+  // An operator-norm upper bound prevents missing nearby surfaces under
+  // nonuniform scale, rotation or shear; identity transforms stay exact.
+  const e=inverse.elements;
+  const maxCol=Math.max(
+    Math.abs(e[0])+Math.abs(e[1])+Math.abs(e[2]),
+    Math.abs(e[4])+Math.abs(e[5])+Math.abs(e[6]),
+    Math.abs(e[8])+Math.abs(e[9])+Math.abs(e[10]));
+  const maxRow=Math.max(
+    Math.abs(e[0])+Math.abs(e[4])+Math.abs(e[8]),
+    Math.abs(e[1])+Math.abs(e[5])+Math.abs(e[9]),
+    Math.abs(e[2])+Math.abs(e[6])+Math.abs(e[10]));
+  const localRadius=radius*Math.sqrt(maxCol*maxRow);
   const result=[];
-  const world=part.mesh.matrixWorld;
-  const box=new THREE.Box3();
-  for(const chunk of index.chunks){
-    box.copy(chunk.box).applyMatrix4(world);
-    if(box.distanceToPoint(point)<=radius)result.push([chunk.start,chunk.end]);
+  for(const chunk of visitChunkTree(index,box=>box.distanceToPoint(localPoint)<=localRadius)){
+    result.push([chunk.start,chunk.end]);
   }
   if(index.covered<count)result.push([index.covered,count]);
   return result;
@@ -475,6 +519,7 @@ export class ElasticPull {
         index.covered=end;
         yield;
       }
+      yield* buildChunkHierarchy(index);
       index.complete=true;
     }
   }
@@ -517,8 +562,8 @@ export class ElasticPull {
         Math.floor(geometry.getAttribute('position').count/3);
       const ranges=[];
       if(chunks){
-        for(const ch of chunks.chunks){
-          if(ray.intersectsBox(ch.box))ranges.push([ch.start,ch.end]);
+        for(const ch of visitChunkTree(chunks,box=>ray.intersectsBox(box))){
+          ranges.push([ch.start,ch.end]);
         }
         if(chunks.covered<total)ranges.push([chunks.covered,total]);
       }else ranges.push([0,total]);
