@@ -71,6 +71,32 @@ assert.equal(handlerTool.pickTrianglesTested,0,
 handlerTool.abort();handlerTool.setEnabled(false);
 handlerMesh.updateMatrixWorld=originalWorldUpdate;
 handlerMesh.getVertexPosition=originalVertexReader;
+// Some Android WebViews may dispatch lostpointercapture synchronously.
+// Aborting a grab must clear pointer ownership before this event fires.
+const captureListeners=[];
+const captureCanvas={
+  ...canvas,
+  addEventListener(type,callback){
+    if(type==='lostpointercapture')captureListeners.push(callback);
+  },
+  releasePointerCapture(id){
+    for(const cb of captureListeners)cb({pointerId:id});
+  }
+};
+const captureTool=new ElasticPull(captureCanvas,camera,{},()=>handlerMesh,()=>{});
+captureTool.setEnabled(true);
+captureTool.press(pointer(new THREE.Vector3(0,0,.5)));
+let reentrantRelease=0;
+const actualRelease=captureTool.release;
+captureTool.release=function(){
+  reentrantRelease++;
+  return actualRelease.call(this);
+};
+captureTool.abort();
+assert.equal(reentrantRelease,0,
+  'abort should not invoke release recursively through lostpointercapture');
+assert.equal(captureTool.isActive(),false);
+captureTool.setEnabled(false);
 // The original behaviour discarded every swipe released before a dense
 // surface was ready. A swipe must now finish asynchronously and visibly
 // deform, without asking the user to keep a finger held for seconds.
