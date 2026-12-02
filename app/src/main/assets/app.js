@@ -707,11 +707,21 @@ createDemo();
 
 const clock=new THREE.Clock();
 let shownElasticTiming=null;
+let lastElasticStatus='';
 function draw(){
   requestAnimationFrame(draw);
   const dt=Math.min(0.05,clock.getDelta());
   if(mixer && !elastic.isActive())mixer.update(dt);
   elastic.update(dt);
+  const elasticStatus=elastic.preparing?
+    (elastic.pendingReleased?'스와이프 입력 저장됨 · 표면 계산 중':
+      !elastic.hitReady?'접점 탐색 중 · 손을 떼도 스와이프가 반영됩니다.':
+      elastic.workerJob?'정밀 표면 분석 중':'접촉 영역 준비 중'):
+    '';
+  if(elasticStatus!==lastElasticStatus){
+    lastElasticStatus=elasticStatus;
+    $('elasticStatus').textContent=elasticStatus;
+  }
   if(elastic.lastPreparationTiming&&
      elastic.lastPreparationTiming!==shownElasticTiming){
     shownElasticTiming=elastic.lastPreparationTiming;
