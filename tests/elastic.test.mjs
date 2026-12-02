@@ -52,6 +52,25 @@ function releaseAndCheck({tool,original}){
     assert.equal(obj.geometry,geometry,'must restore original geometry object exactly');
   }
 }
+// The native touch event must not synchronously traverse/scan any 3D model.
+const handlerMesh=new THREE.Mesh(new THREE.SphereGeometry(.5,48,40),
+  new THREE.MeshStandardMaterial());
+handlerMesh.updateMatrixWorld(true);
+const handlerTool=new ElasticPull(canvas,camera,{},()=>handlerMesh,()=>{});
+handlerTool.setEnabled(true);
+const originalWorldUpdate=handlerMesh.updateMatrixWorld;
+const originalVertexReader=handlerMesh.getVertexPosition;
+handlerMesh.updateMatrixWorld=()=>{throw new Error('pointerdown traversed scene graph');};
+handlerMesh.getVertexPosition=()=>{throw new Error('pointerdown inspected vertices');};
+handlerTool.press(pointer(new THREE.Vector3(0,0,.5)));
+assert.equal(handlerTool.dragging,true);
+assert.equal(handlerTool.preparationFrames,0,
+  'first touch must return without even entering the preparation generator');
+assert.equal(handlerTool.pickTrianglesTested,0,
+  'first touch must not test a single triangle synchronously');
+handlerTool.abort();handlerTool.setEnabled(false);
+handlerMesh.updateMatrixWorld=originalWorldUpdate;
+handlerMesh.getVertexPosition=originalVertexReader;
 // Test A: connected sphere + a separate, spatially close eye/ornament.
 const sphere=new THREE.Mesh(new THREE.SphereGeometry(1,64,48),new THREE.MeshStandardMaterial());
 const eye=new THREE.Mesh(new THREE.SphereGeometry(.10,12,10),new THREE.MeshStandardMaterial());
@@ -70,6 +89,8 @@ assert.equal(cheek.tool.controlCellSize,0,
   'sparse surfaces must remain unclustered rather than forced into coarse blobs');
 assert.ok(cheek.tool.parts.every(p=>!p.gpu),
   'small deforming patches should use safe CPU fallback');
+assert.ok(cheek.tool.lastPreparationTiming?.totalMs>=0,
+  'first-contact phase timing must be recorded for diagnostics');
 releaseAndCheck(cheek);
 cheek.tool.press(pointer(grab));
 for(let i=0;i<1200&&cheek.tool.preparing;i++)cheek.tool.update(1/60);
@@ -97,12 +118,17 @@ baselineGroup.add(new THREE.Mesh(new THREE.SphereGeometry(1,32,24),new THREE.Mes
 baselineGroup.updateMatrixWorld(true);
 const baseline=new ElasticPull(canvas,camera,{},()=>baselineGroup,()=>{});
 baseline.setEnabled(true);baseline.press(pointer(grab));
-assert.equal(baseline.dragging,true);const baselineRadius=baseline.brushRadius;baseline.abort();
+assert.equal(baseline.dragging,true);
+for(let i=0;i<600&&!baseline.hitReady;i++)baseline.update(1/60);
+assert.equal(baseline.hitReady,true,'ray intersection should be available after frame-sliced work');
+const baselineRadius=baseline.brushRadius;baseline.abort();
 const far=new THREE.Mesh(new THREE.BoxGeometry(100,100,100),new THREE.MeshStandardMaterial());
 far.position.set(1000,1000,1000);
 baselineGroup.add(far);baselineGroup.updateMatrixWorld(true);
 baseline.press(pointer(grab));
 assert.equal(baseline.dragging,true);
+for(let i=0;i<600&&!baseline.hitReady;i++)baseline.update(1/60);
+assert.equal(baseline.hitReady,true);
 assert.ok(Math.abs(baseline.brushRadius-baselineRadius)<1e-5,
   'irrelevant model size must not expand local deformation brush');
 baseline.abort();
