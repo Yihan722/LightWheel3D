@@ -570,7 +570,7 @@ export class ElasticPull {
     let bestDistance=Infinity;
     const objects=[];
     model.traverse(mesh=>{
-      if(mesh.isMesh&&visibleInScene(mesh)&&mesh.geometry?.getAttribute('position'))
+      if(mesh.isMesh&&visibleInScene(mesh)&&mesh.layers.test(this.camera.layers)&&mesh.geometry?.getAttribute('position'))
         objects.push(mesh);
     });
     const a=new THREE.Vector3(),b=new THREE.Vector3(),c=new THREE.Vector3();
@@ -581,7 +581,7 @@ export class ElasticPull {
     for(const mesh of objects){
       const geometry=mesh.geometry;
       // Skip entire objects before doing triangle work.
-      if(geometry.boundingSphere&&!mesh.isSkinnedMesh){
+      if(geometry.boundingSphere&&isStaticSurface(mesh)){
         const sphere=geometry.boundingSphere.clone().applyMatrix4(mesh.matrixWorld);
         if(!worldRay.intersectsSphere(sphere))continue;
       }
@@ -606,11 +606,29 @@ export class ElasticPull {
         if(chunks.covered<total)ranges.push([chunks.covered,total]);
       }else ranges.push([0,total]);
       const sides=Array.isArray(mesh.material)?mesh.material:[mesh.material];
-      const material=sides.find(Boolean);
-      const side=material?.side??THREE.FrontSide;
+      const sections=geometry.groups.length?geometry.groups.slice().sort((a,b)=>a.start-b.start):null;
+      let sectionIndex=0;
+      const drawStart=geometry.drawRange.start;
+      const drawEnd=drawStart+geometry.drawRange.count;
       for(const [from,to] of ranges){
         for(let face=from;face<to;face++){
           if((++tested%(mesh.isSkinnedMesh?32:128))===0)yield;
+          const drawPosition=face*3;
+          if(drawPosition<drawStart||drawPosition+3>drawEnd)continue;
+          // Respect the material group of *this* triangle. Previously the
+          // first material governed every face, even when other groups were
+          // BackSide, DoubleSide, or invisible.
+          let material=sides[0];
+          if(sections){
+            while(sectionIndex<sections.length&&
+                  sections[sectionIndex].start+sections[sectionIndex].count<=drawPosition)
+              sectionIndex++;
+            const section=sections[sectionIndex];
+            if(!section||drawPosition<section.start)continue;
+            material=sides[section.materialIndex];
+          }
+          if(!material||material.visible===false)continue;
+          const side=material.side??THREE.FrontSide;
           triangleVertices(geometry,face,a,b,c,faceIds);
           const i0=faceIds[0],i1=faceIds[1],i2=faceIds[2];
           if(mesh.isSkinnedMesh || geometry.morphAttributes?.position?.length){
@@ -841,7 +859,7 @@ export class ElasticPull {
     }else{
     let candidates=0;
     const meshes=[];
-    model.traverse(mesh=>{if(mesh.isMesh&&visibleInScene(mesh)&&mesh.geometry?.attributes?.position)meshes.push(mesh);});
+    model.traverse(mesh=>{if(mesh.isMesh&&visibleInScene(mesh)&&mesh.layers.test(this.camera.layers)&&mesh.geometry?.attributes?.position)meshes.push(mesh);});
     for(const mesh of meshes){
       // Fast mode only deforms the actually touched mesh. Unrelated nearby
       // eyes, hair, clothing and accessories remain unchanged without any
