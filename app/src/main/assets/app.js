@@ -5,6 +5,7 @@ import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { MTLLoader } from 'three/addons/loaders/MTLLoader.js';
 import { TGALoader } from 'three/addons/loaders/TGALoader.js';
+import { ElasticPull } from './elastic.js';
 
 const $ = id => document.getElementById(id);
 const HOST = 'https://appassets.androidplatform.net';
@@ -48,6 +49,26 @@ controls.screenSpacePanning = true;
 controls.enablePan = true;
 controls.target.set(0,0,0);
 controls.update();
+
+const elastic = new ElasticPull(renderer.domElement,camera,controls,()=>currentModel,toast);
+const elasticToggle=$('elasticToggle');
+elasticToggle.onclick=()=>{
+  elastic.setEnabled(!elastic.enabled);
+  elasticToggle.textContent=elastic.enabled?'탄성 잡아당기기: 켜짐':'탄성 잡아당기기: 꺼짐';
+  elasticToggle.setAttribute('aria-pressed',String(elastic.enabled));
+  elasticToggle.classList.toggle('primary',elastic.enabled);
+  toast(elastic.enabled?'모델 표면을 한 손가락으로 잡아당기세요. 손을 놓으면 복원됩니다.':'일반 회전·이동 모드로 전환했습니다.',3200);
+};
+$('elasticRadius').oninput=e=>{
+  const v=Number(e.target.value);
+  elastic.setRadius(v/100);
+  $('elasticRadiusVal').textContent=v+'%';
+};
+$('elasticStrength').oninput=e=>{
+  const v=Number(e.target.value);
+  elastic.setStrength(v/100);
+  $('elasticStrengthVal').textContent=(v/100).toFixed(1)+'×';
+};
 
 const hemisphere = new THREE.HemisphereLight(0xeaf7ff, 0x35404c, 0.7);
 scene.add(hemisphere);
@@ -254,6 +275,7 @@ function fitCamera(){
 }
 
 function clearModel(){
+  elastic.abort();
   if(!currentModel) return;
   scene.remove(currentModel);
   const geometries=new Set(), materials=new Set(), textures=new Set();
@@ -464,7 +486,7 @@ function cacheModelThumbnail(id, expectedModel){
   // Give asynchronously loaded materials time to settle.
   thumbnailTimer=setTimeout(()=>{
     thumbnailTimer=null;
-    if(currentId!==id||currentModel!==expectedModel)return;
+    if(currentId!==id||currentModel!==expectedModel||elastic.isActive())return;
     const thumbCamera=makeThumbnailCamera(expectedModel);
     if(!thumbCamera)return;
 
@@ -637,7 +659,8 @@ const clock=new THREE.Clock();
 function draw(){
   requestAnimationFrame(draw);
   const dt=Math.min(0.05,clock.getDelta());
-  if(mixer)mixer.update(dt);
+  if(mixer && !elastic.isActive())mixer.update(dt);
+  elastic.update(dt);
   controls.update();
   renderer.render(scene,camera);
 }
