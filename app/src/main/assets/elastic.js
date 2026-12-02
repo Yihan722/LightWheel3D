@@ -2,7 +2,7 @@
 // Influence is based on world-space proximity, spanning nearby mesh objects.
 // This is a visual inspection tool, not a soft-body physical simulation.
 import * as THREE from 'three';
-import { solveSurfaceGraph } from './elastic-solve.js';
+import { solveSurfaceGraphSteps } from './elastic-solve.js';
 
 /**
  * Surface-space selection for the soft grab.
@@ -78,7 +78,9 @@ function* buildSurfacePatch(parts, hit, origin, radius, solve){
     }
     // A boundary edge is an edge belonging to only one triangle after
     // within-mesh UV-seam welding.
+    let edgeProcessed=0;
     for(const edge of edges.values()){
+      if((++edgeProcessed%128)===0)yield;
       if(edge.count!==1)continue;
       const a=nodes[edge.a],b=nodes[edge.b];
       const seamKey=a.key<b.key?a.key+'|'+b.key:b.key+'|'+a.key;
@@ -93,6 +95,7 @@ function* buildSurfacePatch(parts, hit, origin, radius, solve){
     if(group.length<2)continue;
     for(let i=0;i<group.length;i++){
       for(let j=i+1;j<group.length;j++){
+        if((j%32)===0)yield;
         const a=group[i],b=group[j];
         if(a.partId===b.partId)continue;
         // Both endpoints must match, never merely lie close to another shell.
@@ -130,10 +133,16 @@ function* buildSurfacePatch(parts, hit, origin, radius, solve){
       edgeFrom.push(i);edgeTo.push(j);edgeWeights.push(length);
     }
   }
+  // Avoid a large synchronous .from() conversion right before the
+  // Worker handoff. Populate transferable typed arrays in budgeted slices.
+  const edgeA=new Int32Array(edgeFrom.length),edgeB=new Int32Array(edgeFrom.length);
+  const edgeCost=new Float64Array(edgeFrom.length);
+  for(let i=0;i<edgeFrom.length;i++){
+    edgeA[i]=edgeFrom[i];edgeB[i]=edgeTo[i];edgeCost[i]=edgeWeights[i];
+    if((i%512)===0)yield;
+  }
   const graph={
-    positions,parts:partIds,
-    edgeA:Int32Array.from(edgeFrom),edgeB:Int32Array.from(edgeTo),
-    edgeCost:Float64Array.from(edgeWeights),
+    positions,parts:partIds,edgeA,edgeB,edgeCost,
     startIds:Int32Array.from(new Set(startIds)),
     origin:[origin.x,origin.y,origin.z],radius
   };
@@ -691,7 +700,7 @@ export class ElasticPull {
     // Begin the budgeted work from the following render frame.
   }
   *solveGraph(graph){
-    if(typeof Worker!=='function')return solveSurfaceGraph(graph);
+    if(typeof Worker!=='function')return yield* solveSurfaceGraphSteps(graph);
     let worker;
     try{
       worker=new Worker(new URL('./elastic-worker.js',import.meta.url),{
@@ -699,7 +708,7 @@ export class ElasticPull {
       });
     }catch(error){
       console.warn('Elastic Worker unavailable:',error);
-      return solveSurfaceGraph(graph);
+      return yield* solveSurfaceGraphSteps(graph);
     }
     const job={worker,done:false,result:null,error:null};
     this.workerRuns++;
