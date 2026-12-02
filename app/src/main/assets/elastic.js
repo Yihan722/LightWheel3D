@@ -226,6 +226,12 @@ function isStaticSurface(mesh){
   return mesh.isMesh && !mesh.isSkinnedMesh &&
     !mesh.geometry?.morphAttributes?.position?.length;
 }
+function visibleInScene(node){
+  for(let current=node;current;current=current.parent){
+    if(!current.visible)return false;
+  }
+  return true;
+}
 function isIndexedSkin(mesh){
   const geo=mesh.geometry;
   return mesh.isSkinnedMesh && mesh.skeleton?.bones?.length>0 &&
@@ -467,7 +473,7 @@ export class ElasticPull {
   *buildIndex(model){
     const meshes=[];
     model.traverse(mesh=>{
-      if(isIndexableSurface(mesh)&&mesh.visible&&mesh.geometry?.getAttribute('position')){
+      if(isIndexableSurface(mesh)&&visibleInScene(mesh)&&mesh.geometry?.getAttribute('position')){
         meshes.push(mesh);
       }
     });
@@ -564,7 +570,7 @@ export class ElasticPull {
     let bestDistance=Infinity;
     const objects=[];
     model.traverse(mesh=>{
-      if(mesh.isMesh&&mesh.visible&&mesh.geometry?.getAttribute('position'))
+      if(mesh.isMesh&&visibleInScene(mesh)&&mesh.geometry?.getAttribute('position'))
         objects.push(mesh);
     });
     const a=new THREE.Vector3(),b=new THREE.Vector3(),c=new THREE.Vector3();
@@ -584,9 +590,9 @@ export class ElasticPull {
       // A cold hit on an already loaded model would otherwise scan all
       // unindexed triangles over hundreds of frames. Continue idle indexing
       // alongside the pending gesture, then use the completed hierarchy.
-      if(this.indexBuilder&&isIndexableSurface(mesh)){
-        while(this.indexBuilder&&!this.indexCache.get(geometry)?.complete)yield;
-      }
+      // Do not block a cold touch until the BVH of the whole model finishes.
+      // Existing chunks are indexed; the still-unindexed tail is examined in
+      // bounded frames, while normal background indexing continues.
       const baseChunks=this.indexCache.get(geometry);
       const chunks=isIndexedSkin(mesh)?
         yield* this.skinnedPoseIndex(mesh,baseChunks):baseChunks;
@@ -784,7 +790,7 @@ export class ElasticPull {
     // visibility and transforms. Never reuse skin/morph-dependent patches.
     for(const state of cache.sceneState){
       const mesh=state.mesh;
-      if(mesh.geometry!==state.geometry||mesh.visible!==state.visible||
+      if(mesh.geometry!==state.geometry||visibleInScene(mesh)!==state.visible||
          mesh.matrixWorld.equals(state.matrix)===false ||
          mesh.geometry.getAttribute('position')?.version!==state.version)return null;
     }
@@ -799,7 +805,7 @@ export class ElasticPull {
         dynamic=true;return;
       }
       sceneState.push({mesh,geometry:mesh.geometry,
-        matrix:mesh.matrixWorld.clone(),visible:mesh.visible,
+        matrix:mesh.matrixWorld.clone(),visible:visibleInScene(mesh),
         version:mesh.geometry.getAttribute('position')?.version});
     });
     if(dynamic){this.patchCache=null;return;}
@@ -835,7 +841,7 @@ export class ElasticPull {
     }else{
     let candidates=0;
     const meshes=[];
-    model.traverse(mesh=>{if(mesh.isMesh&&mesh.visible&&mesh.geometry?.attributes?.position)meshes.push(mesh);});
+    model.traverse(mesh=>{if(mesh.isMesh&&visibleInScene(mesh)&&mesh.geometry?.attributes?.position)meshes.push(mesh);});
     for(const mesh of meshes){
       // Fast mode only deforms the actually touched mesh. Unrelated nearby
       // eyes, hair, clothing and accessories remain unchanged without any
@@ -845,7 +851,9 @@ export class ElasticPull {
       const source=mesh.geometry,position=source.getAttribute('position');
       // Bounding boxes can be expensive for large skinned meshes. Use cached
       // bounding spheres where available; skip full geometry bounds recomputation.
-      if(source.boundingSphere){
+      // The source bounding sphere belongs to the bind/rest pose; animated
+      // bones and morph targets can move actual vertices far outside it.
+      if(isStaticSurface(mesh)&&source.boundingSphere){
         const bs=source.boundingSphere.clone().applyMatrix4(mesh.matrixWorld);
         if(bs.distanceToPoint(this.start)>radius)continue;
       }
