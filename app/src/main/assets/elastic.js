@@ -8,7 +8,7 @@ export class ElasticPull {
     this.canvas=canvas;this.camera=camera;this.controls=controls;
     this.getModel=getModel;this.notify=notify;
     this.enabled=false;this.dragging=false;this.pointerId=null;
-    this.radiusRatio=0.28;this.strength=1;
+    this.radiusRatio=0.38;this.strength=1;
     this.parts=[];this.delta=new THREE.Vector3();this.target=new THREE.Vector3();
     this.velocity=new THREE.Vector3();this.raycaster=new THREE.Raycaster();
     this.ndc=new THREE.Vector2();
@@ -23,7 +23,7 @@ export class ElasticPull {
     this.enabled=!!value;
     if(!this.enabled && this.dragging) this.release();
   }
-  setRadius(value){this.radiusRatio=Math.max(.08,Math.min(.65,Number(value)||.28));}
+  setRadius(value){this.radiusRatio=Math.max(.08,Math.min(.65,Number(value)||.38));}
   setStrength(value){this.strength=Math.max(.25,Math.min(2,Number(value)||1));}
   isActive(){return this.dragging || this.parts.length>0;}
   stopEvent(e){e.preventDefault();e.stopImmediatePropagation();}
@@ -80,8 +80,14 @@ export class ElasticPull {
           if(n.dot(hitNormal)<-.35)continue;
         }
         const d=Math.sqrt(dsq)/radius;
-        const t=1-d*d;
-        const weight=t*t; // Broad, smooth, zero-slope falloff.
+        // A rounded, broad contact patch instead of a pointed tent peak:
+        // the central 42% of the patch moves as a *coherent area*.
+        // Only its outer annulus is stretched; quintic smootherstep
+        // keeps both the contact/core and rim slopes continuous.
+        const contactRadius=0.42;
+        const edge=Math.max(0,Math.min(1,(d-contactRadius)/(1-contactRadius)));
+        const smooth=edge*edge*edge*(edge*(edge*6-15)+10);
+        const weight=1-smooth;
         if(weight<.0001)continue;
         selected.push({i,weight});
       }
@@ -133,8 +139,8 @@ export class ElasticPull {
     const p=ray.intersectPlane(this.plane,new THREE.Vector3());
     if(!p)return;
     this.target.copy(p).sub(this.start);
-    // Rubber rather than extrusion: cap travel to prevent long spikes.
-    const limit=this.brushRadius*.95*this.strength;
+    // Limit extension relative to the full supported patch, not a single vertex.
+    const limit=this.brushRadius*.72*this.strength;
     if(this.target.length()>limit)this.target.setLength(limit);
   }
   end(e){
