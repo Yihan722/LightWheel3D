@@ -314,11 +314,12 @@ function _averageSelectedNormal(part,idA,idB,nodes){
 
 // Re-use UVs, index and morph targets; duplicate only the data that changes.
 // This avoids duplicating every texture attribute of large imported models.
-function editableGeometry(source,position){
+function editableGeometry(source,position,cloneNormals=true){
   const geometry=new THREE.BufferGeometry();
   if(source.index)geometry.setIndex(source.index);
   for(const [key,attribute] of Object.entries(source.attributes)){
-    geometry.setAttribute(key,key==='position'?position:key==='normal'?attribute.clone():attribute);
+    geometry.setAttribute(key,key==='position'?position:
+      key==='normal'&&cloneNormals?attribute.clone():attribute);
   }
   geometry.morphAttributes=source.morphAttributes;
   geometry.morphTargetsRelative=source.morphTargetsRelative;
@@ -722,7 +723,7 @@ export class ElasticPull {
           if((++n%4096)===0)yield;
           weight[item.i]=item.weight;
         }
-        const geometry=editableGeometry(source,sourcePosition);
+        const geometry=editableGeometry(source,sourcePosition,false);
         geometry.setAttribute('elasticWeight',new THREE.BufferAttribute(weight,1));
         const originals=part.mesh.material;
         const materials=Array.isArray(originals)?originals:[originals];
