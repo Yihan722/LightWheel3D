@@ -30,4 +30,12 @@ assert.match(activity,/@JavascriptInterface public String library\(\) \{ return 
 assert.match(activity,/@JavascriptInterface public String libraryCached\(\) \{ return libraryData\(false\); \}/);
 assert.match(activity,/readableCache\.getOrDefault\(id, true\)/);
 assert.match(app,/Native\.libraryCached\(\)/);
-console.log('PASS: optimized model loading avoids redundant SAF reads, shared bounding passes, and unnecessary thumbnail recaptures');
+
+// A pure camera orbit keeps OrbitControls.target unchanged. It must not
+// rebuild the 2048px directional shadow projection every damping frame.
+assert.match(app,/const lastLightTarget=controls\.target\.clone\(\)/);
+assert.match(app,/if\(!lastLightTarget\.equals\(controls\.target\)\)/);
+assert.ok(!app.includes("controls.addEventListener('change',()=>{refreshPov(); updateLight();});"),
+  'camera orbit should not force a shadow frustum refresh');
+assert.match(app,/\$\('viewFps'\)\.textContent/);
+console.log('PASS: optimized model loading, no shadow refresh per pure orbit, and low-frequency FPS readout');
