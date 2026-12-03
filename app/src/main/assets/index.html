@@ -11,7 +11,8 @@
 :root{--bg:#0d1219;--panel:#19232de8;--border:#50617491;--txt:#f0f6fb;--mute:#98a9b7;--a:#75d7e8;--bad:#ff9b90}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{height:100%;width:100%;margin:0;overflow:hidden;background:var(--bg);color:var(--txt);font-family:system-ui,-apple-system,'Noto Sans KR',sans-serif;font-size:12px}
-button,input{font:inherit}button{color:inherit;cursor:pointer;touch-action:manipulation}
+button,input,select{font:inherit}button{color:inherit;cursor:pointer;touch-action:manipulation}
+select{color:#dfedf6;background:#243846;border:1px solid #5e7484;border-radius:6px;padding:4px;max-width:145px}
 #canvasArea{position:absolute;inset:0;touch-action:none}canvas{display:block;width:100%;height:100%;outline:none;touch-action:none}
 #topBar{position:absolute;top:max(12px,env(safe-area-inset-top));left:max(13px,env(safe-area-inset-left));display:flex;gap:9px;align-items:center;pointer-events:none;z-index:5}
 .mark{background:#142433cc;border:1px solid #376177a9;border-radius:11px;padding:7px 10px;backdrop-filter:blur(10px);letter-spacing:.08em;font-weight:800;font-size:12px;color:var(--a)}
@@ -103,6 +104,13 @@ window.addEventListener('unhandledrejection',e=>{const n=document.getElementById
     <input id="ambient" type="range" min="0" max="3" step="0.1" value="0.7"/>
     <div class="row"><label for="lightColor">광원 색상</label><input id="lightColor" type="color" value="#ffffff"/></div>
     <label class="toggle"><input id="shadows" type="checkbox" checked> 그림자 사용</label>
+    <div class="row"><label for="renderQuality">렌더링 화질</label>
+      <select id="renderQuality">
+        <option value="balanced">균형 (최대 1.5×)</option>
+        <option value="high">고화질 (최대 2×)</option>
+        <option value="speed">속도 우선 (1×)</option>
+      </select>
+    </div>
     <label class="toggle"><input id="grid" type="checkbox"> 바닥 격자 표시</label>
     <label class="toggle"><input id="forceLit" type="checkbox" checked> 무광원 재질도 조명 적용</label>
   </div>
