@@ -269,23 +269,76 @@ assert.equal(cheek.tool.patchCacheHits,1,
 assert.ok(cheek.tool.affected>0);
 releaseAndCheck(cheek);
 
-// Real application default: fast local grab bypasses geodesic graph and
-// never selects a separate nearby eye, regardless of model complexity.
+// Fast mode now performs analytically weighted GPU deformation. No vertex
+// index/weight array is prepared or uploaded for a directly grabbable mesh.
 const fastTool=new ElasticPull(canvas,camera,{},()=>character,()=>{});
 fastTool.setFastGrab(true);fastTool.setEnabled(true);
+const fastOriginalGeometry=sphere.geometry;
+const fastOriginalMaterial=sphere.material;
+sphere.geometry.computeBoundingSphere();
+const originalVertexReader=sphere.getVertexPosition;
+sphere.getVertexPosition=()=>{throw new Error('fast brush may not read per-vertex positions');};
 fastTool.press(pointer(grab));
 let fastFrames=0;
-while(fastTool.preparing&&fastFrames++<500)fastTool.update(1/60);
-assert.equal(fastTool.preparing,false,'local fast brush should finish');
-assert.ok(fastTool.affected>0,'fast mode should select a useful brush');
-assert.equal(fastTool.workerRuns,0,'fast mode must skip slow surface graph Worker');
-assert.equal(fastTool.controlGroups,0,'fast mode does not build geodesic controls');
-assert.ok(fastTool.parts.every(p=>p.mesh===sphere),
-  'fast mode must not select a spatially close detached eye');
+while(fastTool.preparing&&fastFrames++<600)fastTool.update(1/60);
+assert.equal(fastTool.preparing,false,'analytic GPU brush should be ready');
+assert.ok(fastTool.direct&&fastTool.direct.mesh===sphere,
+  'fast mode should target only the exact touched mesh');
+assert.equal(fastTool.parts.length,0,
+  'GPU direct brush must not enumerate or clone CPU candidate vertices');
+assert.equal(fastTool.workerRuns,0,'analytic GPU brush must skip surface graph Worker');
+assert.equal(fastTool.controlGroups,0,'analytic brush has no geodesic controls');
+assert.equal(eye.material.isMeshStandardMaterial,true,'separate eye material stays intact');
+assert.equal(sphere.geometry,fastOriginalGeometry,'GPU direct brush reuses source geometry');
+const directShader={uniforms:{},
+  vertexShader:'#include <common>\n#include <skinning_vertex>\n#include <project_vertex>'};
+fastTool.direct.entry.copies[0].onBeforeCompile(directShader,{});
+assert.match(directShader.vertexShader,/directWeight/,
+  'direct brush weight must be computed in the vertex shader');
+assert.match(directShader.vertexShader,/smoothstep\(0\.38,1\.0,directDistance\)/,
+  'GPU falloff must be smooth and limited to the chosen radius');
+assert.equal(directShader.uniforms.uDirectRadiusWorld,
+  fastTool.direct.entry.uniforms.uDirectRadiusWorld);
+assert.equal(fastTool.direct.entry.uniforms.uDirectWorldMode.value,1,
+  'exact hit must refine the provisional screen brush to world space');
 fastTool.move(pointer(grab,42));
 for(let i=0;i<20;i++)fastTool.update(1/60);
-assert.ok(fastTool.delta.length()>0,'fast mode should visibly drag');
+assert.ok(fastTool.delta.length()>0,'fast mode must visibly drag');
+assert.ok(fastTool.direct.entry.uniforms.uDirectOffset.value.length()>0,
+  'per-frame drag must arrive at shader offset uniform');
+const shaderCache=fastTool.direct.entry.copies[0];
 fastTool.abort();fastTool.setEnabled(false);
+assert.equal(sphere.material,fastOriginalMaterial,'fast material must restore exactly');
+assert.equal(sphere.geometry,fastOriginalGeometry,'source geometry must remain unmodified');
+assert.equal(fastTool.directMaterials.get(sphere).copies[0],shaderCache,
+  'direct shader material should remain cached across repeated grabs');
+sphere.getVertexPosition=originalVertexReader;
+
+// Provisional mode should respond visually while exact ray picking remains
+// unfinished. Surface weight selection itself never scans source vertices.
+const previewMesh=new THREE.Mesh(new THREE.SphereGeometry(1,140,98),
+  new THREE.MeshStandardMaterial({side:THREE.DoubleSide}));
+previewMesh.geometry.computeBoundingSphere();
+previewMesh.updateMatrixWorld(true);
+const previewMaterial=previewMesh.material;
+const previewTool=new ElasticPull(canvas,camera,{},()=>previewMesh,()=>{});
+previewTool.setFastGrab(true);previewTool.setEnabled(true);
+previewTool.press(pointer(new THREE.Vector3(0,0,1)));
+previewTool.move(pointer(new THREE.Vector3(0,0,1),60));
+let provisional=false;
+for(let i=0;i<8&&previewTool.preparing;i++){
+  previewTool.update(1/60);
+  if(previewTool.direct&&!previewTool.hitReady){provisional=true;break;}
+}
+assert.ok(provisional,'GPU preview must activate before progressive triangle raycast finishes');
+assert.equal(previewTool.direct.entry.uniforms.uDirectWorldMode.value,0,
+  'provisional brush should use screen coordinates');
+for(let i=0;i<5;i++)previewTool.update(1/60);
+assert.ok(previewTool.direct.entry.uniforms.uDirectOffset.value.length()>0,
+  'provisional GPU preview must follow pointer before full hit testing');
+previewTool.abort();previewTool.setEnabled(false);
+assert.equal(previewMesh.material,previewMaterial,'cancel must restore material');
+
 // Test B: two separately imported adjacent mesh objects, with an EXACT shared seam.
 const left=new THREE.Mesh(new THREE.PlaneGeometry(1,2,10,20).toNonIndexed(),new THREE.MeshStandardMaterial());
 const right=new THREE.Mesh(new THREE.PlaneGeometry(1,2,10,20).toNonIndexed(),new THREE.MeshStandardMaterial());
