@@ -810,7 +810,8 @@ function draw(){
   if(hasAnimation||cpuDeforming)renderer.shadowMap.needsUpdate=true;
   if(hasAnimation||elastic.isActive())invalidateView(1);
   const elasticStatus=elastic.preparing?
-    (elastic.pendingReleased?'스와이프 입력 저장됨 · 표면 계산 중':
+    (elastic.direct?'GPU 미리보기 작동 중 · 정확한 접점 보정 중':
+      elastic.pendingReleased?'스와이프 입력 저장됨 · 표면 계산 중':
       !elastic.hitReady?'접점 탐색 중 · 손을 떼도 스와이프가 반영됩니다.':
       elastic.workerJob?'정밀 표면 분석 중':'접촉 영역 준비 중'):
     '';
