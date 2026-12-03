@@ -276,7 +276,7 @@ fastTool.setFastGrab(true);fastTool.setEnabled(true);
 const fastOriginalGeometry=sphere.geometry;
 const fastOriginalMaterial=sphere.material;
 sphere.geometry.computeBoundingSphere();
-const originalVertexReader=sphere.getVertexPosition;
+const fastVertexReader=sphere.getVertexPosition;
 sphere.getVertexPosition=()=>{throw new Error('fast brush may not read per-vertex positions');};
 fastTool.press(pointer(grab));
 let fastFrames=0;
@@ -312,7 +312,7 @@ assert.equal(sphere.material,fastOriginalMaterial,'fast material must restore ex
 assert.equal(sphere.geometry,fastOriginalGeometry,'source geometry must remain unmodified');
 assert.equal(fastTool.directMaterials.get(sphere).copies[0],shaderCache,
   'direct shader material should remain cached across repeated grabs');
-sphere.getVertexPosition=originalVertexReader;
+sphere.getVertexPosition=fastVertexReader;
 
 // Provisional mode should respond visually while exact ray picking remains
 // unfinished. Surface weight selection itself never scans source vertices.
