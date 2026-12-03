@@ -1348,6 +1348,7 @@ export class ElasticPull {
     if(!this.dragging||e.pointerId!==this.pointerId)return;
     this.lastPointer={clientX:e.clientX,clientY:e.clientY};
     if(this.hitReady)this.updateTarget(this.lastPointer);
+    else if(this.direct)this.previewTarget(this.lastPointer);
     this.release();
     try{this.canvas.releasePointerCapture?.(e.pointerId);}catch(_){}
   }
