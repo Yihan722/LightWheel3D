@@ -53,4 +53,16 @@ assert.match(app,/if\(!lastLightTarget\.equals\(controls\.target\)\)/);
 assert.ok(!app.includes("controls.addEventListener('change',()=>{refreshPov(); updateLight();});"),
   'camera orbit should not force a shadow frustum refresh');
 assert.match(app,/\$\('viewFps'\)\.textContent/);
-console.log('PASS: optimized model loading, no shadow refresh per pure orbit, and low-frequency FPS readout');
+assert.match(app,/renderer\.shadowMap\.autoUpdate\s*=\s*false/,
+  'static scenes should reuse shadow map across orbit frames');
+assert.match(app,/if\(renderDirtyFrames>0\)/,
+  'static views should stop unnecessary render calls');
+assert.match(app,/if\(hasAnimation\|\|cpuDeforming\)renderer\.shadowMap\.needsUpdate=true/,
+  'animated or CPU-edited meshes must refresh their dynamic shadows');
+assert.match(app,/const RENDER_CAPS\s*=\s*\{speed:1,balanced:1\.5,high:2\}/,
+  'render resolution should be configurable without changing mesh geometry');
+const html=fs.readFileSync('app/src/main/assets/index.html','utf8');
+assert.match(html,/id="renderQuality"/,
+  'quality setting should be available in the UI');
+assert.match(app,/renderer\.setPixelRatio\(Math\.min\(window\.devicePixelRatio\|\|1,RENDER_CAPS\[value\]\)\)/);
+console.log('PASS: cached shadow map, on-demand rendering, selectable DPR, and optimized model loading');
