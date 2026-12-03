@@ -469,6 +469,11 @@ export class ElasticPull {
     this.gpuMaterials=new WeakMap();
     this.directMaterials=new WeakMap();
     this.direct=null;
+    this.shaderWarmup=null;
+    this.shaderWarmupGeneration=0;
+    this.shaderWarmupCompleted=0;
+    this.shaderWarmupFailures=0;
+    this.shaderWarmupSupported=null;
     this.directUsed=0;
     this.previewUsed=0;
     this.activeModel=null;
@@ -497,6 +502,12 @@ export class ElasticPull {
   }
   disposeModel(model){
     if(!model)return;
+    // An asynchronously compiling shader must never be allowed to advance
+    // the queue for a model that has already been discarded.
+    if(this.shaderWarmup?.model===model){
+      this.shaderWarmupGeneration++;
+      this.shaderWarmup=null;
+    }
     model.traverse(mesh=>{
       const entry=this.gpuMaterials.get(mesh);
       if(entry){
@@ -795,9 +806,10 @@ export class ElasticPull {
       if(this.lastPointer)this.updateTarget(this.lastPointer);
     }
   }
-  setDirectMesh(mesh,hit=null,approxPoint=null){
-    if(!supportsGpuPull(mesh))return false;
-    if(this.direct?.mesh!==mesh)this.restoreDirect();
+  // Create cached shader variants independently from any pointer event.
+  // Shader warmup calls this in idle frames, so the first touch reuses clones.
+  prepareDirectMaterial(mesh){
+    if(!supportsGpuPull(mesh))return null;
     const material=this.direct?.mesh===mesh?this.direct.materials:mesh.material;
     const originals=Array.isArray(material)?material:[material];
     let entry=this.directMaterials.get(mesh);
@@ -817,6 +829,72 @@ export class ElasticPull {
       entry={originals:originals.slice(),copies,uniforms};
       this.directMaterials.set(mesh,entry);
     }
+    return entry;
+  }
+  prepareShaderWarmup(model){
+    // Shader compilation is a user-visible CPU/GPU cost. The queue is
+    // consumed only during genuinely idle rendering, one mesh per tick.
+    this.shaderWarmupGeneration++;
+    this.shaderWarmupCompleted=0;this.shaderWarmupFailures=0;
+    if(!model){this.shaderWarmup=null;return;}
+    const meshes=[];
+    model.traverse(mesh=>{
+      if(mesh.isMesh&&visibleInScene(mesh)&&supportsGpuPull(mesh))
+        meshes.push(mesh);
+    });
+    this.shaderWarmup={model,queue:meshes,cursor:0,pending:false,
+      generation:this.shaderWarmupGeneration};
+  }
+  advanceShaderWarmup(renderer,camera,scene){
+    const job=this.shaderWarmup;
+    if(!job||job.pending||this.enabled||this.isActive())return false;
+    if(job.cursor>=job.queue.length)return false;
+    // Where the parallel compile extension is missing, compileAsync could
+    // block the UI. Do not add synchronous shader work to normal orbit.
+    if(typeof renderer?.compileAsync!=='function'||!renderer.extensions?.get?.('KHR_parallel_shader_compile')){
+      this.shaderWarmupSupported=false;
+      this.shaderWarmup=null;
+      return false;
+    }
+    this.shaderWarmupSupported=true;
+    const mesh=job.queue[job.cursor++];
+    if(!mesh||!supportsGpuPull(mesh))return false;
+    const entry=this.prepareDirectMaterial(mesh);
+    if(!entry)return false;
+    job.pending=true;
+    const staging=mesh.clone(false);
+    staging.material=Array.isArray(mesh.material)?entry.copies:entry.copies[0];
+    // The third argument uses the actual light/environment configuration,
+    // so the compiled program matches the real scene rather than a blank
+    // staging scene. The staging mesh is never added to the live scene.
+    let compile;
+    try{compile=renderer.compileAsync(staging,camera,scene);}
+    catch(error){
+      job.pending=false;
+      this.shaderWarmupFailures++;
+      console.warn('Elastic shader warmup failed:',error);
+      return false;
+    }
+    Promise.resolve(compile).then(()=>{
+      if(this.shaderWarmup===job && job.generation===this.shaderWarmupGeneration)
+        this.shaderWarmupCompleted++;
+    }).catch(error=>{
+      if(this.shaderWarmup===job && job.generation===this.shaderWarmupGeneration){
+        this.shaderWarmupFailures++;
+        console.warn('Elastic shader warmup failed:',error);
+      }
+    }).finally(()=>{
+      if(this.shaderWarmup===job&&job.generation===this.shaderWarmupGeneration)
+        job.pending=false;
+    });
+    return true;
+  }
+  setDirectMesh(mesh,hit=null,approxPoint=null){
+    if(!supportsGpuPull(mesh))return false;
+    if(this.direct?.mesh!==mesh)this.restoreDirect();
+    const material=this.direct?.mesh===mesh?this.direct.materials:mesh.material;
+    const entry=this.prepareDirectMaterial(mesh);
+    if(!entry)return false;
     const rect=this.canvas.getBoundingClientRect();
     const press=this.pressPointer||this.lastPointer;
     if(press&&rect.width&&rect.height){
