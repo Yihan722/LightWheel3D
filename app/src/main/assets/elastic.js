@@ -767,9 +767,9 @@ export class ElasticPull {
     const meshes=[];
     model.traverse(mesh=>{
       if(mesh.isMesh&&visibleInScene(mesh)&&
-         mesh.layers.test(this.camera.layers)&&isStaticSurface(mesh)&&
+         mesh.layers.test(this.camera.layers)&&
          supportsGpuPull(mesh)&&
-         (mesh.geometry.boundingSphere||mesh.geometry.boundingBox))
+         (mesh.boundingSphere||mesh.geometry.boundingSphere||mesh.geometry.boundingBox))
         meshes.push(mesh);
     });
     const sphere=new THREE.Sphere();
@@ -778,7 +778,11 @@ export class ElasticPull {
     for(let i=0;i<meshes.length;i++){
       if((i&31)===0)yield;
       const mesh=meshes[i],geo=mesh.geometry;
-      if(geo.boundingSphere)sphere.copy(geo.boundingSphere);
+      // Some SkinnedMesh instances expose a current-pose bounding sphere.
+      // Prefer it; otherwise use existing bind-pose bounds as a temporary
+      // approximation only. Never compute high-density skin bounds here.
+      if(mesh.boundingSphere)sphere.copy(mesh.boundingSphere);
+      else if(geo.boundingSphere)sphere.copy(geo.boundingSphere);
       else geo.boundingBox.getBoundingSphere(sphere);
       sphere.applyMatrix4(mesh.matrixWorld);
       if(!ray.intersectSphere(sphere,point))continue;
