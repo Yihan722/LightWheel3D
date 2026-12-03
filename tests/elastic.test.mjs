@@ -333,9 +333,11 @@ for(let i=0;i<8&&previewTool.preparing;i++){
 assert.ok(provisional,'GPU preview must activate before progressive triangle raycast finishes');
 assert.equal(previewTool.direct.entry.uniforms.uDirectWorldMode.value,0,
   'provisional brush should use screen coordinates');
-for(let i=0;i<5;i++)previewTool.update(1/60);
+// The preview spring advances as soon as the provisional shader is installed.
 assert.ok(previewTool.direct.entry.uniforms.uDirectOffset.value.length()>0,
   'provisional GPU preview must follow pointer before full hit testing');
+assert.equal(previewTool.preparing,true,
+  'release regression must test a gesture before ray refinement finishes');
 previewTool.end(pointer(new THREE.Vector3(0,0,1),60));
 assert.equal(previewTool.preparing,false,
   'released fast gesture should stop expensive exact-ray work immediately');
