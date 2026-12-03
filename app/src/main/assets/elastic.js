@@ -409,6 +409,46 @@ function addGpuElasticShader(material,deltaUniform){
   return copy;
 }
 
+
+// Vertex shader evaluates influence from the untouched original position.
+// No per-vertex weights, CPU scans, uploaded attributes, or geometry copies
+// are required. A provisional screen-space brush is refined to a world-space
+// brush once the progressive exact ray test completes.
+function addDirectBrushShader(material,uniforms){
+  const copy=material.clone();
+  const before=copy.onBeforeCompile;
+  const oldKey=copy.customProgramCacheKey;
+  copy.onBeforeCompile=function(shader,renderer){
+    if(typeof before==='function')before.call(this,shader,renderer);
+    if(!shader.vertexShader.includes('#include <common>')||
+       !shader.vertexShader.includes('#include <skinning_vertex>'))return;
+    Object.assign(shader.uniforms,uniforms);
+    shader.vertexShader=shader.vertexShader.replace('#include <common>',
+      '#include <common>\n'+
+      'uniform vec2 uDirectPointNdc;\n'+
+      'uniform vec2 uDirectViewport;\n'+
+      'uniform float uDirectRadiusPx;\n'+
+      'uniform float uDirectRadiusWorld;\n'+
+      'uniform float uDirectWorldMode;\n'+
+      'uniform vec3 uDirectHitWorld;\n'+
+      'uniform vec3 uDirectOffset;\n');
+    shader.vertexShader=shader.vertexShader.replace('#include <skinning_vertex>',
+      '#include <skinning_vertex>\n'+
+      'vec4 directClip = projectionMatrix * modelViewMatrix * vec4(transformed,1.0);\n'+
+      'vec2 directPixels = (directClip.xy / max(1e-5,directClip.w) - uDirectPointNdc) * uDirectViewport * 0.5;\n'+
+      'float directScreen = length(directPixels);\n'+
+      'float directWorld = length((modelMatrix * vec4(transformed,1.0)).xyz - uDirectHitWorld);\n'+
+      'float directDistance = mix(directScreen / max(uDirectRadiusPx,1.0), directWorld / max(uDirectRadiusWorld,1e-7), uDirectWorldMode);\n'+
+      'float directWeight = 1.0 - smoothstep(0.38,1.0,directDistance);\n'+
+      'transformed.xyz += uDirectOffset * directWeight;\n');
+  };
+  copy.customProgramCacheKey=function(){
+    return (typeof oldKey==='function'?oldKey.call(this):'')+'|direct-brush-v1';
+  };
+  copy.needsUpdate=true;
+  return copy;
+}
+
 export class ElasticPull {
   constructor(canvas,camera,controls,getModel,notify){
     this.canvas=canvas;this.camera=camera;this.controls=controls;
@@ -427,6 +467,10 @@ export class ElasticPull {
     // Keep shader variants per mesh so repeated grabs do not recompile GPU
     // programs. disposeModel() releases them when a model is removed.
     this.gpuMaterials=new WeakMap();
+    this.directMaterials=new WeakMap();
+    this.direct=null;
+    this.directUsed=0;
+    this.previewUsed=0;
     this.activeModel=null;
     this.indexCache=new WeakMap();
     this.poseIndexCache=new WeakMap();
@@ -455,10 +499,16 @@ export class ElasticPull {
     if(!model)return;
     model.traverse(mesh=>{
       const entry=this.gpuMaterials.get(mesh);
-      if(!entry)return;
-      for(const material of entry.copies)material.dispose();
-      if(entry.geometry)entry.geometry.dispose();
-      this.gpuMaterials.delete(mesh);
+      if(entry){
+        for(const material of entry.copies)material.dispose();
+        if(entry.geometry)entry.geometry.dispose();
+        this.gpuMaterials.delete(mesh);
+      }
+      const direct=this.directMaterials.get(mesh);
+      if(direct){
+        for(const material of direct.copies)material.dispose();
+        this.directMaterials.delete(mesh);
+      }
     });
     if(this.activeModel===model)this.activeModel=null;
     if(this.patchCache?.model===model)this.patchCache=null;
@@ -693,6 +743,114 @@ export class ElasticPull {
     if(this.target.length()>limit)this.target.setLength(limit);
   }
 
+  // A provisional brush is selected only from existing bounds. Computing
+  // new geometry bounds on pointerdown would recreate the original stall.
+  *previewByBounds(model,ray){
+    const meshes=[];
+    model.traverse(mesh=>{
+      if(mesh.isMesh&&visibleInScene(mesh)&&
+         mesh.layers.test(this.camera.layers)&&isStaticSurface(mesh)&&
+         supportsGpuPull(mesh)&&
+         (mesh.geometry.boundingSphere||mesh.geometry.boundingBox))
+        meshes.push(mesh);
+    });
+    const sphere=new THREE.Sphere();
+    const point=new THREE.Vector3();
+    let best=null,bestDistance=Infinity;
+    for(let i=0;i<meshes.length;i++){
+      if((i&31)===0)yield;
+      const mesh=meshes[i],geo=mesh.geometry;
+      if(geo.boundingSphere)sphere.copy(geo.boundingSphere);
+      else geo.boundingBox.getBoundingSphere(sphere);
+      sphere.applyMatrix4(mesh.matrixWorld);
+      if(!ray.intersectSphere(sphere,point))continue;
+      const dist=point.distanceTo(ray.origin);
+      if(dist<bestDistance){bestDistance=dist;best={mesh,point:point.clone()};}
+    }
+    if(best && this.preparing && this.dragging && !this.direct){
+      this.setDirectMesh(best.mesh,null,best.point);
+      this.previewUsed++;
+      if(this.lastPointer)this.updateTarget(this.lastPointer);
+    }
+  }
+  setDirectMesh(mesh,hit=null,approxPoint=null){
+    if(!supportsGpuPull(mesh))return false;
+    if(this.direct?.mesh!==mesh)this.restoreDirect();
+    const material=mesh.material;
+    const originals=Array.isArray(material)?material:[material];
+    let entry=this.directMaterials.get(mesh);
+    if(!entry||entry.originals.length!==originals.length||
+       !originals.every((m,i)=>entry.originals[i]===m)){
+      if(entry)for(const m of entry.copies)m.dispose();
+      const uniforms={
+        uDirectPointNdc:{value:new THREE.Vector2()},
+        uDirectViewport:{value:new THREE.Vector2()},
+        uDirectRadiusPx:{value:65},
+        uDirectRadiusWorld:{value:1},
+        uDirectWorldMode:{value:0},
+        uDirectHitWorld:{value:new THREE.Vector3()},
+        uDirectOffset:{value:new THREE.Vector3()}
+      };
+      const copies=originals.map(mat=>addDirectBrushShader(mat,uniforms));
+      entry={originals:originals.slice(),copies,uniforms};
+      this.directMaterials.set(mesh,entry);
+    }
+    const rect=this.canvas.getBoundingClientRect();
+    const press=this.pressPointer||this.lastPointer;
+    if(press&&rect.width&&rect.height){
+      entry.uniforms.uDirectPointNdc.value.set(
+        (press.clientX-rect.left)/rect.width*2-1,
+        1-(press.clientY-rect.top)/rect.height*2);
+    }
+    entry.uniforms.uDirectViewport.value.set(rect.width,rect.height);
+    entry.uniforms.uDirectRadiusPx.value=65*(this.radiusRatio/.38);
+    const center=hit?.point||approxPoint;
+    if(center)entry.uniforms.uDirectHitWorld.value.copy(center);
+    entry.uniforms.uDirectWorldMode.value=hit?1:0;
+    if(hit)entry.uniforms.uDirectRadiusWorld.value=this.brushRadius;
+    if(!this.direct){
+      this.direct={
+        mesh,materials:material,castShadow:mesh.castShadow,
+        oldFrustumCulled:mesh.frustumCulled,entry,
+        invWorld3:new THREE.Matrix3().setFromMatrix4(mesh.matrixWorld).invert(),
+        approxPoint:(approxPoint||center)?.clone()||new THREE.Vector3()
+      };
+      mesh.material=Array.isArray(material)?entry.copies:entry.copies[0];
+      mesh.castShadow=false;
+      mesh.frustumCulled=false;
+    }else{
+      this.direct.entry=entry;
+      if(approxPoint)this.direct.approxPoint.copy(approxPoint);
+    }
+    return true;
+  }
+  restoreDirect(){
+    if(!this.direct)return;
+    const d=this.direct;
+    d.mesh.material=d.materials;
+    d.mesh.castShadow=d.castShadow;
+    d.mesh.frustumCulled=d.oldFrustumCulled;
+    d.entry.uniforms.uDirectOffset.value.set(0,0,0);
+    this.direct=null;
+  }
+  previewTarget(pointer){
+    if(!this.direct||!this.pressPointer||!pointer)return;
+    const rect=this.canvas.getBoundingClientRect();
+    if(!rect.height)return;
+    const depth=this.camera.getWorldDirection(_tmpDir)&&
+      Math.max(.001,this.direct.approxPoint.clone().sub(this.camera.position).dot(_tmpDir));
+    const px=this.camera.isOrthographicCamera?
+      (this.camera.top-this.camera.bottom)/rect.height:
+      2*depth*Math.tan(THREE.MathUtils.degToRad(this.camera.fov)/2)/rect.height;
+    const dx=pointer.clientX-this.pressPointer.clientX;
+    const dy=this.pressPointer.clientY-pointer.clientY;
+    const e=this.camera.matrixWorld.elements;
+    this.target.set(e[0]*dx+e[4]*dy,
+      e[1]*dx+e[5]*dy,e[2]*dx+e[6]*dy);
+    this.target.multiplyScalar(px*this.strength);
+    const limit=px*65*(this.radiusRatio/.38)*.24;
+    if(this.target.length()>limit)this.target.setLength(limit);
+  }
   setEnabled(value){
     const next=!!value;
     if(this.enabled===next)return;
