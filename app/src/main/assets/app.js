@@ -391,6 +391,9 @@ function assetManager(id){
   const manager=new THREE.LoadingManager();
   manager.addHandler(/\.tga($|\?)/i, new TGALoader(manager));
   manager.onError=url=>console.warn('Failed texture/external asset:',url);
+  // A delayed OBJ/FBX texture can arrive after the idle render budget is
+  // exhausted. Invalidate the view once the external loading manager settles.
+  manager.onLoad=()=>invalidateView(8);
   manager.setURLModifier(url=>{
     if(typeof window.__previewAsset==='function')return window.__previewAsset(id,url);
     if(/^(blob:|data:)/i.test(url))return url;
