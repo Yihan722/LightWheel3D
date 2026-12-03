@@ -792,6 +792,8 @@ createDemo();
 const clock=new THREE.Clock();
 let shownElasticTiming=null;
 let lastElasticStatus='';
+let shaderIdleFrames=0;
+let lastShaderWarmupStatus='';
 let frameCounter=0;
 let fpsSampleStart=performance.now();
 function draw(){
@@ -839,6 +841,12 @@ function draw(){
     renderer.render(scene,camera);
     renderDirtyFrames--;
     frameCounter++;
+    shaderIdleFrames=0;
+  }else if(!hasAnimation&&!elastic.isActive()){
+    // One supported GPU material at a time, only after genuine idle time.
+    // Do not steal the normal view's responsive rotation budget.
+    if(++shaderIdleFrames>24&&shaderIdleFrames%8===0)
+      elastic.advanceShaderWarmup(renderer,camera,scene);
   }
   // Count actual WebGL renders, not the cheap RAF scheduler. Static scenes
   // should show an idle label rather than misreport a 0-FPS performance issue.
@@ -849,6 +857,15 @@ function draw(){
       '현재 화면 속도: '+fps+' FPS':'현재 화면 속도: 대기 (화면 변경 시 렌더링)';
     frameCounter=0;
     fpsSampleStart=now;
+    const warm=elastic.shaderWarmup;
+    const state=warm?
+      'GPU 잡기 셰이더 준비 '+elastic.shaderWarmupCompleted+'/'+warm.queue.length+
+      (elastic.shaderWarmupFailures?' (실패 '+elastic.shaderWarmupFailures+')':''):
+      elastic.shaderWarmupSupported===false?'GPU 사전 준비: 병렬 컴파일 미지원':'';
+    if(lastShaderWarmupStatus!==state){
+      lastShaderWarmupStatus=state;
+      $('shaderWarmupStatus').textContent=state;
+    }
   }
 }
 function onResize(){
