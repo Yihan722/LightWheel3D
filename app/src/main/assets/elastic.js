@@ -530,6 +530,7 @@ export class ElasticPull {
     // Never put full triangle indexing on the load/open path.
     this.indexBuilder=this.buildIndex(model);
     this.warmupFrames=0;
+    this.prepareShaderWarmup(model);
   }
   *buildIndex(model){
     const meshes=[];
