@@ -27,13 +27,21 @@ let timer;
 let thumbnailTimer = null;
 let lightSaveTimer = null;
 const LIGHT_SETTINGS_KEY = 'lightwheel3d-light-settings-v1';
+const RENDER_QUALITY_KEY = 'lightwheel3d-render-quality-v1';
+const RENDER_CAPS = {speed:1,balanced:1.5,high:2};
+let renderQuality = 'balanced';
+try {
+  const saved = localStorage.getItem(RENDER_QUALITY_KEY);
+  if(Object.hasOwn(RENDER_CAPS,saved))renderQuality=saved;
+} catch(e) {console.warn('Render quality preference unreadable',e);}
+$('renderQuality').value=renderQuality;
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color('#0e131c');
 const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.01, 4000);
 camera.position.set(3, 1.4, 4);
 const renderer = new THREE.WebGLRenderer({antialias:true, alpha:false, preserveDrawingBuffer:true, powerPreference:'high-performance'});
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,RENDER_CAPS[renderQuality]));
 renderer.setSize(innerWidth, innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -52,6 +60,15 @@ function invalidateShadows(){
   renderer.shadowMap.needsUpdate=true;
   invalidateView();
 }
+$('renderQuality').onchange=e=>{
+  const value=e.target.value;
+  if(!Object.hasOwn(RENDER_CAPS,value))return;
+  renderQuality=value;
+  try{localStorage.setItem(RENDER_QUALITY_KEY,value);}catch(_){}
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,RENDER_CAPS[value]));
+  renderer.setSize(innerWidth,innerHeight);
+  invalidateView(12);
+};
 $('canvasArea').appendChild(renderer.domElement);
 
 const controls = new OrbitControls(camera, renderer.domElement);
