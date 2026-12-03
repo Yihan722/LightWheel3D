@@ -710,10 +710,15 @@ export class ElasticPull {
     return best;
   }
   *pickAndPrepare(model,ray){
+    // Install a zero-vertex-scan screen-space preview before expensive exact
+    // triangle picking. The exact pick later corrects the chosen mesh and
+    // switches the brush to world-space influence.
+    if(this.fastGrab)yield* this.previewByBounds(model,ray);
     const hit=yield* this.pickSurface(model,ray);
     if(this.preparationTiming)
       this.preparationTiming.pickMs=performance.now()-this.preparationTiming.started;
     if(!hit){
+      this.restoreDirect();
       this.notify('표면을 찾지 못했습니다. 모델을 터치해 주세요.');
       return false;
     }
@@ -729,11 +734,24 @@ export class ElasticPull {
     this.start.copy(hit.point);
     this.plane.setFromNormalAndCoplanarPoint(_tmpDir,this.start);
     this.hitReady=true;
+    if(this.fastGrab&&supportsGpuPull(hit.object)){
+      // Fast mode needs no CPU candidate vertex scan, graph topology, worker,
+      // or GPU attribute upload: the vertex shader computes its own weights.
+      this.setDirectMesh(hit.object,hit);
+      this.directUsed++;
+      this.affected=-1; // analytic shader, no per-vertex enumeration
+      if(this.lastPointer)this.updateTarget(this.lastPointer);
+      return true;
+    }
+    this.restoreDirect();
     if(this.lastPointer)this.updateTarget(this.lastPointer);
     return yield* this.prepare(model,hit);
   }
   updateTarget(e){
-    if(!this.hitReady)return;
+    if(!this.hitReady){
+      if(this.direct)this.previewTarget(e);
+      return;
+    }
     const ray=this.pointerRay(e);
     if(!ray)return;
     const p=ray.intersectPlane(this.plane,new THREE.Vector3());
@@ -776,7 +794,7 @@ export class ElasticPull {
   setDirectMesh(mesh,hit=null,approxPoint=null){
     if(!supportsGpuPull(mesh))return false;
     if(this.direct?.mesh!==mesh)this.restoreDirect();
-    const material=mesh.material;
+    const material=this.direct?.mesh===mesh?this.direct.materials:mesh.material;
     const originals=Array.isArray(material)?material:[material];
     let entry=this.directMaterials.get(mesh);
     if(!entry||entry.originals.length!==originals.length||
@@ -837,8 +855,9 @@ export class ElasticPull {
     if(!this.direct||!this.pressPointer||!pointer)return;
     const rect=this.canvas.getBoundingClientRect();
     if(!rect.height)return;
-    const depth=this.camera.getWorldDirection(_tmpDir)&&
-      Math.max(.001,this.direct.approxPoint.clone().sub(this.camera.position).dot(_tmpDir));
+    this.camera.getWorldDirection(_tmpDir);
+    const depth=Math.max(.001,
+      this.direct.approxPoint.clone().sub(this.camera.position).dot(_tmpDir));
     const px=this.camera.isOrthographicCamera?
       (this.camera.top-this.camera.bottom)/rect.height:
       2*depth*Math.tan(THREE.MathUtils.degToRad(this.camera.fov)/2)/rect.height;
@@ -872,7 +891,7 @@ export class ElasticPull {
   }
   setRadius(value){this.radiusRatio=Math.max(.08,Math.min(.80,Number(value)||.38));}
   setStrength(value){this.strength=Math.max(.25,Math.min(2,Number(value)||1));}
-  isActive(){return this.dragging||this.preparing||this.parts.length>0;}
+  isActive(){return this.dragging||this.preparing||this.parts.length>0||!!this.direct;}
   stopEvent(e){e.preventDefault?.();e.stopImmediatePropagation?.();}
   pointerRay(e){
     const r=this.canvas.getBoundingClientRect();
@@ -1337,11 +1356,20 @@ export class ElasticPull {
     if(this.preparing){
       if(!swipe){this.abort();return;}
       this.pendingReleased=true;
-      // Keep the last pointer coordinate until the hit test finishes.
-      // Do not reset target or abandon the async computation.
+      // The provisional GPU brush remains visible while the exact picker
+      // finishes. A released swipe is then replayed and springs back.
       return;
     }
     this.target.set(0,0,0);
+  }
+  advanceDirect(dt){
+    if(!this.direct)return;
+    const step=Math.max(.001,Math.min(.05,dt||.016));
+    this.velocity.addScaledVector(_spring.copy(this.target).sub(this.delta),110*step);
+    this.velocity.multiplyScalar(Math.exp(-16*step));
+    this.delta.addScaledVector(this.velocity,step);
+    this.direct.entry.uniforms.uDirectOffset.value.copy(this.delta)
+      .applyMatrix3(this.direct.invWorld3);
   }
   update(dt){
     // Normal viewing must not pay any elastic-preparation CPU cost.
@@ -1355,7 +1383,30 @@ export class ElasticPull {
     }
     if(this.preparing){
       this.advancePreparation(1.8);
-      if(this.preparing)return;
+      if(this.preparing){
+        // The provisional GPU brush remains responsive while the exact
+        // surface picker is scanning thousands of triangles in slices.
+        if(this.direct)this.advanceDirect(dt);
+        return;
+      }
+    }
+    if(this.direct){
+      const step=Math.max(.001,Math.min(.05,dt||.016));
+      if(this.pendingReleased){
+        this.pendingHoldSeconds-=step;
+        if(this.pendingHoldSeconds<=0){
+          this.pendingReleased=false;
+          this.target.set(0,0,0);
+        }
+      }
+      this.advanceDirect(dt);
+      const limit=Math.max(.00001,this.brushRadius);
+      if(!this.dragging&&!this.pendingReleased &&
+        this.delta.length()<limit*.0004 &&
+        this.velocity.length()<limit*.006){
+        this.cleanup();
+      }
+      return;
     }
     if(!this.parts.length)return;
     const step=Math.max(.001,Math.min(.05,dt||.016));
@@ -1418,6 +1469,7 @@ export class ElasticPull {
     }
   }
   cleanup(){
+    this.restoreDirect();
     if(this.workerJob){
       this.workerJob.worker.terminate();
       this.workerJob=null;
