@@ -648,6 +648,22 @@ assert.ok(rigTool.affected>0,
 rigTool.abort();rigTool.setEnabled(false);
 camera.position.set(0,0,4);
 camera.lookAt(0,0,0);camera.updateMatrixWorld(true);
+
+// The provisional screen-space brush should also work for skinned models
+// without doing any expensive bone-posed bound calculation in pointerdown.
+rigBone.position.x=0;
+rig.updateMatrixWorld(true);rig.skeleton.update();
+rig.geometry.computeBoundingSphere();
+const rigPreview=new ElasticPull(canvas,camera,{},()=>rig,()=>{});
+rigPreview.setFastGrab(true);rigPreview.setEnabled(true);
+rigPreview.press(touchAt(new THREE.Vector3(0,0,0)));
+rigPreview.move(touchAt(new THREE.Vector3(0,0,0),45));
+for(let i=0;i<8&&!rigPreview.direct;i++)rigPreview.update(1/60);
+assert.ok(rigPreview.direct&&rigPreview.direct.mesh===rig,
+  'skinned model should support a provisional shader brush using cached bounds');
+assert.ok(rigPreview.previewUsed>0,
+  'skinned preview should avoid waiting for the full bone-aware exact hit');
+rigPreview.abort();rigPreview.setEnabled(false);
 // Test H: the main-thread generator actually hands graph work to a Worker,
 // and aborting during a pending Worker operation must terminate it.
 const workerState={created:0,terminated:0,posted:0};
