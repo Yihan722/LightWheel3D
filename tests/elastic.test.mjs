@@ -336,8 +336,16 @@ assert.equal(previewTool.direct.entry.uniforms.uDirectWorldMode.value,0,
 for(let i=0;i<5;i++)previewTool.update(1/60);
 assert.ok(previewTool.direct.entry.uniforms.uDirectOffset.value.length()>0,
   'provisional GPU preview must follow pointer before full hit testing');
-previewTool.abort();previewTool.setEnabled(false);
-assert.equal(previewMesh.material,previewMaterial,'cancel must restore material');
+previewTool.end(pointer(new THREE.Vector3(0,0,1),60));
+assert.equal(previewTool.preparing,false,
+  'released fast gesture should stop expensive exact-ray work immediately');
+assert.equal(previewTool.pendingReleased,true,
+  'released provisional GPU drag should remain briefly visible before springback');
+for(let i=0;i<240&&previewTool.isActive();i++)previewTool.update(1/60);
+assert.equal(previewTool.isActive(),false,
+  'released provisional GPU drag should restore its shader material automatically');
+previewTool.setEnabled(false);
+assert.equal(previewMesh.material,previewMaterial,'release must restore source material');
 
 // Test B: two separately imported adjacent mesh objects, with an EXACT shared seam.
 const left=new THREE.Mesh(new THREE.PlaneGeometry(1,2,10,20).toNonIndexed(),new THREE.MeshStandardMaterial());
