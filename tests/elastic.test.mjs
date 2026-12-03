@@ -52,6 +52,83 @@ function releaseAndCheck({tool,original}){
     assert.equal(obj.geometry,geometry,'must restore original geometry object exactly');
   }
 }
+// Precompile shader variants at idle, not inside the pointer event.
+// The mock renderer checks that compileAsync receives only one staging mesh
+// with the actual scene's lighting context; it never changes source material.
+const prewarmRoot=new THREE.Group();
+const prewarmMesh=new THREE.Mesh(new THREE.SphereGeometry(.75,24,20),
+  new THREE.MeshStandardMaterial());
+prewarmRoot.add(prewarmMesh);
+prewarmRoot.updateMatrixWorld(true);
+const prewarmOriginalMaterial=prewarmMesh.material;
+const prewarmTool=new ElasticPull(canvas,camera,{},()=>prewarmRoot,()=>{});
+prewarmTool.warmup(prewarmRoot);
+assert.equal(prewarmTool.directMaterials.get(prewarmMesh),undefined,
+  'loading a model should not synchronously clone shader variants');
+const sceneForCompile=new THREE.Scene();
+sceneForCompile.add(new THREE.DirectionalLight());
+const compileCalls=[];
+const mockParallelRenderer={
+  extensions:{get:name=>name==='KHR_parallel_shader_compile'?{}:null},
+  compileAsync:(staging,cam,targetScene)=>{
+    assert.equal(cam,camera);
+    assert.equal(targetScene,sceneForCompile,'compile must use real scene lighting');
+    assert.equal(staging.geometry,prewarmMesh.geometry);
+    assert.notEqual(staging,prewarmMesh,'live model must not be replaced');
+    assert.ok(staging.material!==prewarmOriginalMaterial,
+      'precompiled shader variant must differ from source material');
+    compileCalls.push(staging);
+    return Promise.resolve();
+  }
+};
+assert.equal(prewarmTool.advanceShaderWarmup(mockParallelRenderer,camera,sceneForCompile),true);
+assert.equal(prewarmTool.advanceShaderWarmup(mockParallelRenderer,camera,sceneForCompile),false,
+  'only one parallel shader compilation may be outstanding');
+await Promise.resolve();await Promise.resolve();await Promise.resolve();
+assert.equal(prewarmTool.shaderWarmupCompleted,1);
+assert.equal(compileCalls.length,1);
+assert.equal(prewarmMesh.material,prewarmOriginalMaterial,
+  'compilation must not change visible model materials');
+const prewarmedEntry=prewarmTool.directMaterials.get(prewarmMesh);
+assert.ok(prewarmedEntry?.copies?.length===1);
+prewarmTool.setFastGrab(true);prewarmTool.setEnabled(true);
+prewarmTool.press(pointer(new THREE.Vector3(0,0,.75)));
+for(let i=0;i<400&&prewarmTool.preparing;i++)prewarmTool.update(1/60);
+assert.equal(prewarmTool.direct?.entry,prewarmedEntry,
+  'first GPU grab must reuse the variant compiled while idle');
+prewarmTool.abort();prewarmTool.setEnabled(false);
+const prewarmCopiedMaterial=prewarmedEntry.copies[0];
+prewarmTool.disposeModel(prewarmRoot);
+assert.equal(prewarmTool.directMaterials.get(prewarmMesh),undefined,
+  'model disposal must release precompiled material variants');
+assert.ok(prewarmCopiedMaterial.isMaterial,
+  'compiler should use legitimate Three.js materials');
+
+const unsupportedTool=new ElasticPull(canvas,camera,{},()=>prewarmRoot,()=>{});
+unsupportedTool.warmup(prewarmRoot);
+assert.equal(unsupportedTool.advanceShaderWarmup({
+  extensions:{get:()=>null},compileAsync:()=>{throw Error('must not compile synchronously');}
+},camera,sceneForCompile),false);
+assert.equal(unsupportedTool.shaderWarmupSupported,false,
+  'missing extension must not add shader stalls to general orbit');
+assert.equal(unsupportedTool.directMaterials.get(prewarmMesh),undefined,
+  'unsupported GPU should not prepare shader clones');
+
+const staleTool=new ElasticPull(canvas,camera,{},()=>prewarmRoot,()=>{});
+staleTool.warmup(prewarmRoot);
+let finishPrevious;
+const delayedCompile={
+  extensions:{get:()=>({})},
+  compileAsync:()=>new Promise(resolve=>finishPrevious=resolve)
+};
+staleTool.advanceShaderWarmup(delayedCompile,camera,sceneForCompile);
+staleTool.disposeModel(prewarmRoot);
+finishPrevious();
+await Promise.resolve();await Promise.resolve();await Promise.resolve();
+assert.equal(staleTool.shaderWarmupCompleted,0,
+  'completion of an obsolete model shader must not mutate new model state');
+console.log('PASS: idle shader precompilation reuses variant, skips unsupported GPUs, and discards stale async completions');
+
 // The native touch event must not synchronously traverse/scan any 3D model.
 const handlerMesh=new THREE.Mesh(new THREE.SphereGeometry(.5,48,40),
   new THREE.MeshStandardMaterial());
