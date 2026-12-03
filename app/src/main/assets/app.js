@@ -40,6 +40,18 @@ renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.3;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+// A camera orbit doesn't change light-space geometry. Reuse the existing
+// shadow map until light, model, or shadow-casting geometry actually changes.
+renderer.shadowMap.autoUpdate = false;
+renderer.shadowMap.needsUpdate = true;
+let renderDirtyFrames=12;
+function invalidateView(frames=3){
+  renderDirtyFrames=Math.max(renderDirtyFrames,frames);
+}
+function invalidateShadows(){
+  renderer.shadowMap.needsUpdate=true;
+  invalidateView();
+}
 $('canvasArea').appendChild(renderer.domElement);
 
 const controls = new OrbitControls(camera, renderer.domElement);
@@ -116,7 +128,7 @@ function updateLight(){
   const sc = keyLight.shadow.camera;
   sc.left = -range; sc.right = range; sc.top = range; sc.bottom = -range;
   sc.updateProjectionMatrix();
-  keyLight.shadow.needsUpdate = true;
+  invalidateShadows();
   const cx=66,cy=66,pr=54;
   const markerX=cx + pr*Math.sin(theta), markerY=cy-pr*Math.cos(theta);
   $('tick').style.left=`${markerX}px`;
@@ -154,6 +166,7 @@ function refreshPov(){
 // shadow frustum on each orbit was forcing unnecessary 2048px shadow updates.
 const lastLightTarget=controls.target.clone();
 controls.addEventListener('change',()=>{
+  invalidateView();
   refreshPov();
   if(!lastLightTarget.equals(controls.target)){
     lastLightTarget.copy(controls.target);
@@ -164,6 +177,7 @@ $('fov').addEventListener('input',e=>{
   camera.fov=Number(e.target.value);
   camera.updateProjectionMatrix();
   $('fovVal').textContent=`${camera.fov}°`;
+  invalidateView();
 });
 $('pov').addEventListener('input',e=>{
   const elev=angle(Number(e.target.value));
@@ -246,22 +260,29 @@ document.addEventListener('visibilitychange',()=>{
 });
 $('keyIntensity').addEventListener('input',e=>{
   keyLight.intensity=Number(e.target.value);
+  invalidateView();
   $('keyIntensityVal').textContent=keyLight.intensity.toFixed(1);
   scheduleLightSave();
 });
 $('ambient').addEventListener('input',e=>{
   hemisphere.intensity=Number(e.target.value);
+  invalidateView();
   $('ambientVal').textContent=hemisphere.intensity.toFixed(1);
   scheduleLightSave();
 });
-$('lightColor').addEventListener('input',e=>{keyLight.color.set(e.target.value);scheduleLightSave();});
+$('lightColor').addEventListener('input',e=>{
+  keyLight.color.set(e.target.value);
+  invalidateView();
+  scheduleLightSave();
+});
 $('shadows').onchange=e=>{
   keyLight.castShadow=e.target.checked;
   ground.visible=e.target.checked;
   renderer.shadowMap.enabled=e.target.checked;
+  invalidateShadows();
   scheduleLightSave();
 };
-$('grid').onchange=e=>grid.visible=e.target.checked;
+$('grid').onchange=e=>{grid.visible=e.target.checked;invalidateView();};
 $('forceLit').onchange=()=>{
   scheduleLightSave();
   if(currentId){toast('조명 적용 설정 변경: 모델을 다시 불러옵니다');openEntry(currentId);}
@@ -314,6 +335,7 @@ function clearModel(){
   // Cached GPU variants must be released before their source geometry.
   elastic.disposeModel(currentModel);
   scene.remove(currentModel);
+  invalidateShadows();
   disposeModelResources(currentModel);
   currentModel=null;
   mixer=null;
@@ -481,6 +503,7 @@ async function openEntry(id,{refreshPreview=false}={}){
     currentModel=parsed.obj;
     forceLighting(currentModel);
     scene.add(currentModel);
+    invalidateShadows();
     if(parsed.animations?.length){
       mixer=new THREE.AnimationMixer(currentModel);
       mixer.clipAction(parsed.animations[0]).play();
@@ -738,6 +761,7 @@ function createDemo(){
   group.add(cube,sphere);
   currentModel=group;
   scene.add(group);
+  invalidateShadows();
   fitCamera();
   $('modelTag').textContent='조명 테스트 장면 · GLB/FBX/OBJ 파일을 여세요';
   $('detail').textContent='테스트 장면: 텍스처 큐브 + 금속 구. 두 재질에 동일한 조명 방향이 적용됩니다. 파일을 열면 테스트 장면은 사라집니다.';
@@ -753,8 +777,18 @@ let fpsSampleStart=performance.now();
 function draw(){
   requestAnimationFrame(draw);
   const dt=Math.min(0.05,clock.getDelta());
-  if(mixer && !elastic.isActive())mixer.update(dt);
+  const hasAnimation=!!(mixer&&!elastic.isActive());
+  if(hasAnimation)mixer.update(dt);
+  const wasDirect=!!elastic.direct;
   elastic.update(dt);
+  const isDirect=!!elastic.direct;
+  if(wasDirect!==isDirect)invalidateShadows();
+  // CPU fallback modifies shadow-casting vertex positions. Animated models
+  // also need fresh shadow maps. GPU-only brushes disable castShadow while
+  // they move, so their shadows need only refresh on enter/exit.
+  const cpuDeforming=elastic.parts.some(part=>!part.gpu);
+  if(hasAnimation||cpuDeforming)renderer.shadowMap.needsUpdate=true;
+  if(hasAnimation||elastic.isActive())invalidateView(1);
   const elasticStatus=elastic.preparing?
     (elastic.pendingReleased?'스와이프 입력 저장됨 · 표면 계산 중':
       !elastic.hitReady?'접점 탐색 중 · 손을 떼도 스와이프가 반영됩니다.':
@@ -780,14 +814,18 @@ function draw(){
       ' / 메시 '+t.meshMs+'ms), 프레임 최고 '+t.maxSliceMs+'ms';
   }
   controls.update();
-  renderer.render(scene,camera);
-  // Sample actual drawn frames once a second. Do not update the DOM on
-  // every frame; it would add more overhead to the rotation itself.
-  frameCounter++;
+  if(renderDirtyFrames>0){
+    renderer.render(scene,camera);
+    renderDirtyFrames--;
+    frameCounter++;
+  }
+  // Count actual WebGL renders, not the cheap RAF scheduler. Static scenes
+  // should show an idle label rather than misreport a 0-FPS performance issue.
   const now=performance.now();
   if(now-fpsSampleStart>=1000){
     const fps=Math.round(frameCounter*1000/(now-fpsSampleStart));
-    $('viewFps').textContent='현재 화면 속도: '+fps+' FPS';
+    $('viewFps').textContent=frameCounter?
+      '현재 화면 속도: '+fps+' FPS':'현재 화면 속도: 대기 (화면 변경 시 렌더링)';
     frameCounter=0;
     fpsSampleStart=now;
   }
@@ -796,6 +834,7 @@ function onResize(){
   const w=innerWidth,h=innerHeight;
   camera.aspect=w/Math.max(1,h);camera.updateProjectionMatrix();
   renderer.setSize(w,h);
+  invalidateView(6);
 }
 window.addEventListener('resize',onResize);
 updateLight();
