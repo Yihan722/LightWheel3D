@@ -1355,9 +1355,19 @@ export class ElasticPull {
     this.dragging=false;this.pointerId=null;
     if(this.preparing){
       if(!swipe){this.abort();return;}
+      if(this.fastGrab&&this.direct){
+        // Once a short gesture has ended, continuing a multi-second exact
+        // raycast serves no purpose. Preserve the already visible GPU pull,
+        // then spring back without keeping a finger held or running an
+        // expensive background correction after the gesture is finished.
+        this.preparation=null;
+        this.preparing=false;
+        this.pendingReleased=true;
+        this.pendingHoldSeconds=.22;
+        return;
+      }
       this.pendingReleased=true;
-      // The provisional GPU brush remains visible while the exact picker
-      // finishes. A released swipe is then replayed and springs back.
+      // Precision mode still completes its connected-surface analysis.
       return;
     }
     this.target.set(0,0,0);
